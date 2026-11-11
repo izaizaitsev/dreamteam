@@ -17,6 +17,7 @@ class Settings:
     storage_base_path: str = os.getenv("STORAGE_BASE_PATH", "app/data/documents")
     gigachat_key_path: str = os.getenv("GIGACHAT_AUTH_KEY_FILE", "app/data/gigachat_auth_key")
     embedding_key_path: str = os.getenv("EMBEDDING_API_KEY_FILE", "app/data/embedding_api_key")
+    garant_settings_path: str = os.getenv("GARANT_SETTINGS_FILE", str(Path(os.getenv("DATABASE_PATH", "app/data/appeals.sqlite3")).parent / "garant.json"))
     api_key: str = os.getenv("APP_API_KEY", "")
     admin_api_key: str = os.getenv("ADMIN_API_KEY", "")
     lawyer_api_key: str = os.getenv("LAWYER_API_KEY", "")
