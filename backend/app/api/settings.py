@@ -45,3 +45,26 @@ def put_embedding_settings(body: EmbeddingKeyInput):
     save_embedding_key(body.api_key)
     s.audit(None, "embedding_key_updated", details={"source": "web_settings"})
     return {"configured": True, "model": settings.embedding_model}
+
+
+class GarantInput(BaseModel):
+    enabled: bool
+    token: str | None = Field(default=None, max_length=8192)
+
+
+@router.get("/api/settings/garant", dependencies=[Depends(admin)])
+def garant_settings():
+    from ..integrations.garant_settings import public_settings
+    return public_settings()
+
+
+@router.put("/api/settings/garant", dependencies=[Depends(admin)])
+def put_garant_settings(body: GarantInput):
+    from fastapi import HTTPException
+    from ..integrations.garant_settings import update_settings
+    try:
+        result = update_settings(body.enabled, body.token)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    s.audit(None, "garant_settings_updated", details={"enabled": body.enabled})
+    return result
