@@ -173,6 +173,12 @@ async def generate_draft(appeal_id: str) -> dict:
                "similar_cases": [{"id": c["id"], "appeal_text": ai.llm_text(c["appeal_text"]),
                                   "decision_text": ai.llm_text(c["decision_text"] or "")}
                                  for c in examples]}
+    from .legal_research import collect
+    legal_report = await collect(row["title"] or row["text"])
+    if legal_report is not None:
+        payload["garant_report"] = legal_report
+        payload["legal_sources"] = [*(raw.get("legal_sources") or []),
+                                    *[x for x in legal_report["sources"] if x["text"]]]
     parsed, usage = await ai.gigachat.structured(ai.Draft, DRAFT_PROMPT, payload)
     data = parsed.model_dump()
     data["closing_section"] = data["closing_section"] or data["closing"] or ""
@@ -201,6 +207,9 @@ async def generate_draft(appeal_id: str) -> dict:
     for item in context:
         if item["status"] != "available" and item["key"] not in data["missing_information"]:
             data["missing_information"].append(item["key"])
+    if legal_report is not None:
+        data["garant_report"] = legal_report
+        data["legal_sources"] = payload["legal_sources"]
     draft_id = s.uid()
     s.execute("INSERT INTO drafts (id,appeal_id,ai_payload,edited_text,status,reviewer,reviewed_at,created_at) VALUES (?,?,?,?,?,?,?,?)",
               (draft_id, appeal_id, json.dumps(data, ensure_ascii=False), data["full_text"],

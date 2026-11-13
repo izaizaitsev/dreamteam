@@ -57,7 +57,7 @@ async def refine(draft_id: str, instruction: str, current_text: str, base_text: 
         "current_text": ai.llm_text(current_text), "instruction": ai.llm_text(instruction),
         "appeal": ai.llm_text(appeal["text"]),
         "context": s.latest(draft["appeal_id"], "context") or [],
-        "legal_sources": raw.get("legal_sources") or [],
+        "legal_sources": json.loads(draft["ai_payload"]).get("legal_sources", raw.get("legal_sources") or []),
         "history": [{"role": item["role"], "content": ai.llm_text(item["content"])}
                     for item in history(draft_id)[-12:]],
         "response_schema": DraftRevision.model_json_schema(),
