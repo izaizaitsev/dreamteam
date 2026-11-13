@@ -210,6 +210,20 @@ async def generate_draft(appeal_id: str) -> dict:
     if legal_report is not None:
         data["garant_report"] = legal_report
         data["legal_sources"] = payload["legal_sources"]
+    alternate_payload = {**payload, "drafting_task": str(payload["drafting_task"]) +
+        " Подготовь второй вариант: иная композиция и формулировки, те же подтверждённые факты и правовая позиция.",
+        "first_variant": data["full_text"]}
+    alternate, alternate_usage = await ai.gigachat.structured(ai.Draft, DRAFT_PROMPT, alternate_payload)
+    other = alternate.model_dump()
+    if template:
+        other_text, _, _ = render_template(template["body"], row, other)
+    else:
+        other_text = "\n\n".join(part.strip() for part in (
+            "\n".join(value for value in other["header"].values() if value),
+            other["subject"], other["body"], other["closing"] or "") if part.strip())
+    data["variants"] = [{"number": 1, "full_text": data["full_text"]},
+                        {"number": 2, "full_text": other_text}]
+    usage = {"variant_1": usage, "variant_2": alternate_usage}
     draft_id = s.uid()
     s.execute("INSERT INTO drafts (id,appeal_id,ai_payload,edited_text,status,reviewer,reviewed_at,created_at) VALUES (?,?,?,?,?,?,?,?)",
               (draft_id, appeal_id, json.dumps(data, ensure_ascii=False), data["full_text"],
