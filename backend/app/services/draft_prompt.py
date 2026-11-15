@@ -1,6 +1,6 @@
 """Versioned instructions for draft generation, separate from source documents."""
 
-PROMPT_VERSION = "draft-v3"
+PROMPT_VERSION = "draft-v4-garant-alternatives"
 
 DRAFT_PROMPT = """Ты — помощник юридического отдела управляющей компании.
 Подготовь проект ответа на новое обращение для проверки и редактирования человеком.
