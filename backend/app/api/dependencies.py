@@ -40,6 +40,9 @@ def fail(exc: Exception):
 
 
 def ai_failure(exc: Exception):
+    from ..integrations.gigachat import GigaChatRateLimitError
+    if isinstance(exc, GigaChatRateLimitError):
+        raise HTTPException(429, str(exc), headers={"Retry-After": str(exc.retry_after)}) from exc
     if isinstance(exc, ValueError):
         raise HTTPException(400, str(exc)) from exc
     if "CERTIFICATE_VERIFY_FAILED" in str(exc):

@@ -5,6 +5,9 @@ import logging
 import ssl
 import time
 import uuid
+import random
+import math
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 import certifi
 import httpx
@@ -62,11 +65,34 @@ def gigachat_tls_verify() -> ssl.SSLContext | bool:
 
 
 
+class GigaChatRateLimitError(RuntimeError):
+    def __init__(self, retry_after: float):
+        self.retry_after = max(1, math.ceil(retry_after))
+        super().__init__(f"GigaChat ограничил частоту или число одновременных запросов (HTTP 429). "
+                         f"Повторите генерацию не раньше чем через {self.retry_after} сек. "
+                         "Если ошибка повторяется, проверьте другие приложения с этим ключом и лимиты GigaChat.")
+
+
+def rate_limit_delay(response: httpx.Response, attempt: int) -> float:
+    value = response.headers.get("Retry-After", "")
+    try:
+        delay = float(value)
+    except ValueError:
+        try:
+            delay = parsedate_to_datetime(value).timestamp() - time.time()
+        except (ValueError, TypeError, OverflowError):
+            delay = 0
+    if not math.isfinite(delay):
+        delay = 0
+    return max(delay, 5 * 2 ** attempt) + random.uniform(0, 1)
+
+
 class GigaChatClient:
     def __init__(self):
         self.token: str | None = None
         self.expires_at = 0.0
         self.lock = asyncio.Lock()
+        self.completion_lock = asyncio.Lock()
 
     async def access_token(self, force=False):
         key = gigachat_key()
@@ -101,6 +127,11 @@ class GigaChatClient:
             return self.token
 
     async def complete(self, messages: list[dict]) -> dict:
+        # Serialize generation and chat within this backend process, independently of OAuth.
+        async with self.completion_lock:
+            return await self._complete(messages)
+
+    async def _complete(self, messages: list[dict]) -> dict:
         try:
             verify = gigachat_tls_verify()
         except Exception as exc:
@@ -126,7 +157,16 @@ class GigaChatClient:
                     logger.warning("GigaChat retry: model=%s attempt=%d status=%d",
                                    settings.gigachat_model, attempt + 1, response.status_code)
                     continue
-                if response.status_code in (408, 429, 500, 502, 503, 504) and attempt < 3:
+                if response.status_code == 429:
+                    delay = rate_limit_delay(response, attempt)
+                    logger.warning("GigaChat rate limited: model=%s attempt=%d status=429 retry_seconds=%.1f request_id=%s",
+                                   settings.gigachat_model, attempt + 1, delay, response.headers.get("X-Request-ID", "unknown"))
+                    # Long provider cooldowns should return control to the user, never retry early.
+                    if attempt == 3 or delay > 60:
+                        raise GigaChatRateLimitError(delay)
+                    await asyncio.sleep(delay)
+                    continue
+                if response.status_code in (408, 500, 502, 503, 504) and attempt < 3:
                     logger.warning("GigaChat retry: model=%s attempt=%d status=%d",
                                    settings.gigachat_model, attempt + 1, response.status_code)
                     await asyncio.sleep(2 ** attempt)
