@@ -37,3 +37,6 @@ class GarantClient:
 
     async def block(self, topic, entry):
         return await self.request("GET", f"topic/{topic}/entry/{entry}/html")
+
+    async def limits(self):
+        return await self.request("GET", "limits")

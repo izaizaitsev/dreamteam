@@ -68,3 +68,27 @@ def put_garant_settings(body: GarantInput):
         raise HTTPException(400, str(exc)) from exc
     s.audit(None, "garant_settings_updated", details={"enabled": body.enabled})
     return result
+
+
+class GarantLimit(BaseModel):
+    title: str
+    value: int
+    names: list[str]
+
+
+@router.get("/api/settings/garant/limits", dependencies=[Depends(admin)], response_model=list[GarantLimit])
+async def garant_limits():
+    from fastapi import HTTPException
+    from pydantic import TypeAdapter, ValidationError
+    from ..integrations.garant import GarantClient, GarantError
+    from ..integrations.garant_settings import read_settings
+    token = read_settings()["token"]
+    if not token:
+        raise HTTPException(400, "Сначала сохраните токен Гаранта")
+    try:
+        result = await GarantClient(token).limits()
+        return TypeAdapter(list[GarantLimit]).validate_python(result)
+    except GarantError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except ValidationError:
+        raise HTTPException(502, "Гарант: неожиданный формат лимитов") from None

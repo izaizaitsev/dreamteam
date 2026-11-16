@@ -119,6 +119,10 @@ export function AuditView({ onNotice }: Notice) {
 
 export function SettingsView({ onNotice }: Notice) {
   const [garant, setGarant] = useState<{ configured: boolean; enabled: boolean } | null>(null);
+  const [garantLimits, setGarantLimits] = useState<{ title: string; value: number; names: string[] }[] | null>(null);
+  const [limitsBusy, setLimitsBusy] = useState(false);
+  const [limitsError, setLimitsError] = useState("");
+  const [limitsCheckedAt, setLimitsCheckedAt] = useState("");
   const [garantToken, setGarantToken] = useState("");
   const [garantEnabled, setGarantEnabled] = useState(false);
   const [giga, setGiga] = useState<{ configured: boolean; model: string } | null>(null);
@@ -142,11 +146,19 @@ export function SettingsView({ onNotice }: Notice) {
     } catch (error) { onNotice((error as Error).message, true); }
   }, [onNotice]);
   useEffect(() => { void load(); }, [load]);
+  async function checkGarantLimits() {
+    setLimitsBusy(true); setLimitsError(""); setGarantLimits(null); setLimitsCheckedAt("");
+    try {
+      const result = await request<{ title: string; value: number; names: string[] }[]>("/api/settings/garant/limits");
+      setGarantLimits(result); setLimitsCheckedAt(new Date().toLocaleString("ru-RU"));
+    } catch (error) { setLimitsError((error as Error).message); }
+    finally { setLimitsBusy(false); }
+  }
   async function saveGarant(event: React.FormEvent) {
     event.preventDefault(); setBusy(true);
     try {
       await put("/api/settings/garant", { enabled: garantEnabled, token: garantToken.trim() || null });
-      setGarantToken(""); await load(); onNotice("Настройки Гаранта сохранены");
+      setGarantToken(""); setGarantLimits(null); setLimitsError(""); setLimitsCheckedAt(""); await load(); onNotice("Настройки Гаранта сохранены");
     } catch (error) { onNotice((error as Error).message, true); }
     finally { setBusy(false); }
   }
@@ -167,7 +179,7 @@ export function SettingsView({ onNotice }: Notice) {
   return <>
     <Heading eyebrow="КОНФИГУРАЦИЯ" title="Настройки" description="Проверьте подключения и настройте ключи AI-сервисов."/>
     <div className="settings-grid">
-      <section className="panel form-panel"><div className="section-kicker">ПРАВОВЫЕ ИСТОЧНИКИ</div><h2>Гарант Коннект</h2><p>Поиск норм, проверка статуса и редакций, получение правовых фрагментов для двух вариантов ответа.</p><Badge tone={garant?.configured ? "green" : "amber"}>{garant?.configured ? "Токен сохранён" : "Токен не задан"}</Badge><form className="form-stack" onSubmit={event => void saveGarant(event)}><label className="checkbox-line"><input type="checkbox" checked={garantEnabled} onChange={event => setGarantEnabled(event.target.checked)}/>Использовать Гарант при генерации</label><label htmlFor="garant-token">Токен Гаранта</label><input id="garant-token" type="password" autoComplete="new-password" value={garantToken} onChange={event => setGarantToken(event.target.value)} placeholder="Пустое поле сохраняет текущий токен"/><p className="muted">Настройки сохраняются на сервере. Запросы расходуют лимиты API. Правовую применимость проверяет юрист.</p><button className="button button-primary" disabled={busy || garant === null}>Сохранить настройки Гаранта</button></form></section>
+      <section className="panel form-panel"><div className="section-kicker">ПРАВОВЫЕ ИСТОЧНИКИ</div><h2>Гарант Коннект</h2><p>Поиск норм, проверка статуса и редакций, получение правовых фрагментов для двух вариантов ответа.</p><Badge tone={garant?.configured ? "green" : "amber"}>{garant?.configured ? "Токен сохранён" : "Токен не задан"}</Badge><form className="form-stack" onSubmit={event => void saveGarant(event)}><label className="checkbox-line"><input type="checkbox" checked={garantEnabled} onChange={event => setGarantEnabled(event.target.checked)}/>Использовать Гарант при генерации</label><label htmlFor="garant-token">Токен Гаранта</label><input id="garant-token" type="password" autoComplete="new-password" value={garantToken} onChange={event => setGarantToken(event.target.value)} placeholder="Пустое поле сохраняет текущий токен"/><p className="muted">Настройки сохраняются на сервере. Запросы расходуют лимиты API. Правовую применимость проверяет юрист.</p><button className="button button-primary" disabled={busy || limitsBusy || garant === null}>Сохранить настройки Гаранта</button></form><div className="form-stack"><h3>Остаток лимитов текущего месяца</h3><p className="muted">Используется сохранённый токен. Новый токен сначала сохраните.</p><button className="button button-secondary" disabled={busy || limitsBusy || !garant?.configured} onClick={() => void checkGarantLimits()}>{limitsBusy ? "Проверяем…" : "Проверить остаток лимитов"}</button><div aria-live="polite">{limitsError && <div className="alert alert-red">{limitsError}</div>}{garantLimits !== null && <><p className="muted">Проверено: {limitsCheckedAt}</p>{garantLimits.length ? garantLimits.map((limit, index) => <div className="health-row" key={index}><div><strong>{limit.title}</strong><p className="muted">{limit.names.join(", ")}</p></div><Badge tone={limit.value > 0 ? "green" : "amber"}>{limit.value} осталось</Badge></div>) : <p>Гарант вернул пустой список лимитов.</p>}</>}</div></div></section>
       <section className="panel form-panel"><div className="section-kicker">ВЕКТОРИЗАЦИЯ</div><h2>Ключ embedding API</h2><p className="body-copy">Cloud.ru · <strong>{embedding?.model || "—"}</strong></p><div className="setting-status"><Badge tone={embedding?.configured ? "green" : "amber"}>{embedding?.configured ? "Ключ сохранён" : "Ключ не задан"}</Badge></div><p className="muted">Ключ скрыт после сохранения. Для сохранения при пересоздании контейнера задайте API_KEY в локальном .env.</p><form className="form-stack" onSubmit={event => void saveEmbedding(event)}><div className="field-group"><label htmlFor="embedding-key">API key</label><input id="embedding-key" type="password" autoComplete="new-password" value={embeddingKey} onChange={event => setEmbeddingKey(event.target.value)} placeholder="Введите ключ Cloud.ru"/></div><button className="button button-primary full-width" disabled={busy}>Сохранить ключ</button></form></section>
       <section className="panel form-panel"><div className="section-kicker">ЯЗЫКОВАЯ МОДЕЛЬ</div><h2>Ключ GigaChat</h2><p className="body-copy">Модель: <strong>{giga?.model || "—"}</strong></p><div className="setting-status"><Badge tone={giga?.configured ? "green" : "amber"}>{giga?.configured ? "Ключ сохранён" : "Ключ не задан"}</Badge></div><p className="muted">Ключ не показывается после сохранения. Для постоянной настройки задайте GIGACHAT_AUTH_KEY в локальном .env.</p><form className="form-stack" onSubmit={event => void saveGiga(event)}><div className="field-group"><label htmlFor="giga-key">Authorization key</label><input id="giga-key" type="password" autoComplete="new-password" value={gigaKey} onChange={event => setGigaKey(event.target.value)} placeholder="Введите ключ"/></div><button className="button button-primary full-width" disabled={busy}>Сохранить ключ</button></form></section>
       <section className="panel diagnostics-panel"><div className="section-kicker">ДИАГНОСТИКА</div><h2>Состояние сервисов</h2>{([["База данных", health?.db], ["Embedding API", health?.embedding]] as const).map(([name, status]) => <div className="health-row" key={name}><div><span className={`health-dot ${status === "ok" || status === "configured" ? "healthy" : "unhealthy"}`}/><strong>{name}</strong></div><Badge tone={status === "ok" || status === "configured" ? "green" : "amber"}>{status || "проверяем"}</Badge></div>)}<div className="hint-box">Статус embedding показывает наличие ключа. Фактическое соединение проверяется при векторизации.</div></section>

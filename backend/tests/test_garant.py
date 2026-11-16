@@ -55,3 +55,35 @@ class AlternativesTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(RuntimeError):
                 await processing.generate_draft('appeal')
             execute.assert_not_called()
+
+
+class LimitsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_client_uses_limits_get(self):
+        with patch.object(GarantClient, 'request', new_callable=AsyncMock, return_value=[]) as request:
+            self.assertEqual(await GarantClient('secret').limits(), [])
+            request.assert_awaited_once_with('GET', 'limits')
+
+    async def test_limits_available_when_generation_disabled(self):
+        from app.api.settings import garant_limits
+        response = [{'title': 'Экспорт', 'value': 0, 'names': ['topic/html']}]
+        with patch('app.integrations.garant_settings.read_settings', return_value={'enabled': False, 'token': 'secret'}), patch.object(GarantClient, 'limits', new_callable=AsyncMock, return_value=response):
+            self.assertEqual([item.model_dump() for item in await garant_limits()], response)
+
+    async def test_missing_token_does_not_call_api(self):
+        from fastapi import HTTPException
+        from app.api.settings import garant_limits
+        with patch('app.integrations.garant_settings.read_settings', return_value={'enabled': False, 'token': ''}), patch.object(GarantClient, 'limits', new_callable=AsyncMock) as limits:
+            with self.assertRaises(HTTPException) as caught:
+                await garant_limits()
+            self.assertEqual(caught.exception.status_code, 400)
+            limits.assert_not_awaited()
+
+    async def test_upstream_and_invalid_response(self):
+        from fastapi import HTTPException
+        from app.api.settings import garant_limits
+        for response in (GarantError('Гарант: HTTP 401'), {'unexpected': 'data'}):
+            kwargs = {'side_effect': response} if isinstance(response, Exception) else {'return_value': response}
+            with patch('app.integrations.garant_settings.read_settings', return_value={'enabled': False, 'token': 'secret'}), patch.object(GarantClient, 'limits', new_callable=AsyncMock, **kwargs):
+                with self.assertRaises(HTTPException) as caught:
+                    await garant_limits()
+                self.assertEqual(caught.exception.status_code, 502)
