@@ -7,6 +7,8 @@ from .. import ai
 from ..core.settings import settings
 from ..repositories import sqlite as s
 from .review import ReviewError, pending_draft
+from .garant_provenance import GarantReference, validate_references
+from .draft_prompt import GARANT_PROVENANCE_PROMPT
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -25,8 +27,12 @@ current_text — актуальный текст, включая ручные и
 """
 
 
+REVISION_PROMPT += GARANT_PROVENANCE_PROMPT
+
+
 class DraftRevision(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    garant_references: list[GarantReference] = Field(default_factory=list)
     full_text: str = Field(min_length=1)
     message: str = Field(min_length=1)
 
@@ -53,7 +59,9 @@ async def refine(draft_id: str, instruction: str, current_text: str, base_text: 
     if not appeal or appeal["status"] == "RESOLVED":
         raise ReviewError(409, "Обращение уже закрыто")
     raw = json.loads(appeal["raw_payload"])
+    stored_payload = json.loads(draft["ai_payload"])
     payload = {
+        "garant_report": stored_payload.get("garant_report"),
         "current_text": ai.llm_text(current_text), "instruction": ai.llm_text(instruction),
         "appeal": ai.llm_text(appeal["text"]),
         "context": s.latest(draft["appeal_id"], "context") or [],
@@ -70,14 +78,16 @@ async def refine(draft_id: str, instruction: str, current_text: str, base_text: 
         logger.error("Draft chat failed: draft_id=%s error=%s elapsed_ms=%.0f",
                      draft_id, type(exc).__name__, (time.perf_counter() - started) * 1000)
         raise
+    stored_payload["garant_references"] = validate_references(
+        parsed.full_text, parsed.garant_references, stored_payload.get("garant_report"))
     # No state is written until the model succeeds. Concurrent edits/review win.
     with s.db() as conn:
         latest = conn.execute("SELECT id FROM drafts WHERE appeal_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
                               (draft["appeal_id"],)).fetchone()
         if not latest or latest["id"] != draft_id:
             raise ReviewError(409, "Создан новый черновик. Обновите карточку обращения")
-        result = conn.execute("UPDATE drafts SET edited_text=? WHERE id=? AND status='PENDING' AND edited_text=? AND ai_payload=?",
-                              (parsed.full_text, draft_id, draft["edited_text"], draft["ai_payload"]))
+        result = conn.execute("UPDATE drafts SET edited_text=?,ai_payload=? WHERE id=? AND status='PENDING' AND edited_text=? AND ai_payload=?",
+                              (parsed.full_text, json.dumps(stored_payload, ensure_ascii=False), draft_id, draft["edited_text"], draft["ai_payload"]))
         if result.rowcount != 1:
             raise ReviewError(409, "Черновик изменён или рассмотрен во время запроса. Обновите карточку")
         for role, content, snapshot in (("user", instruction, current_text),
@@ -87,6 +97,6 @@ async def refine(draft_id: str, instruction: str, current_text: str, base_text: 
         conn.execute("INSERT INTO audit VALUES (?,?,?,?,?,?)",
                      (s.uid(), draft["appeal_id"], "draft_refined", actor,
                       json.dumps({"draft_id": draft_id, "model": ai.gigachat.model,
-                                  "prompt_version": "draft-chat-v1", "usage": usage}), s.now()))
+                                  "prompt_version": "draft-chat-v2-garant-provenance", "usage": usage}), s.now()))
     logger.info("Draft chat response: draft_id=%s elapsed_ms=%.0f", draft_id, (time.perf_counter() - started) * 1000)
     return {"edited_text": parsed.full_text, "chat": history(draft_id)}

@@ -24,8 +24,11 @@ export type SimilarCase = {
   retrieval_score?: number;
 };
 
+export type GarantReference = { text: string; topic: number; source_quote: string };
+
 export type DraftPayload = {
-  variants?: { number: number; full_text: string }[];
+  garant_references?: GarantReference[];
+  variants?: { number: number; full_text: string; garant_references?: GarantReference[] }[];
   garant_report?: { checked_at: string; notice: string; warnings: string[]; sources: { topic: number; name: string; url: string; status?: string; text: string }[] };
   full_text: string;
   missing_information: string[];

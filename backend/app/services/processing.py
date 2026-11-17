@@ -221,8 +221,11 @@ async def generate_draft(appeal_id: str) -> dict:
         other_text = "\n\n".join(part.strip() for part in (
             "\n".join(value for value in other["header"].values() if value),
             other["subject"], other["body"], other["closing"] or "") if part.strip())
-    data["variants"] = [{"number": 1, "full_text": data["full_text"]},
-                        {"number": 2, "full_text": other_text}]
+    from .garant_provenance import validate_references
+    data["garant_references"] = validate_references(data["full_text"], data["garant_references"], legal_report)
+    other_references = validate_references(other_text, other["garant_references"], legal_report)
+    data["variants"] = [{"number": 1, "full_text": data["full_text"], "garant_references": data["garant_references"]},
+                        {"number": 2, "full_text": other_text, "garant_references": other_references}]
     usage = {"variant_1": usage, "variant_2": alternate_usage}
     draft_id = s.uid()
     s.execute("INSERT INTO drafts (id,appeal_id,ai_payload,edited_text,status,reviewer,reviewed_at,created_at) VALUES (?,?,?,?,?,?,?,?)",

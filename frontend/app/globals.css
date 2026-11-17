@@ -24,3 +24,6 @@
 .draft-chat-meta small { color: #6b7c80; }
 .draft-chat-message p { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .draft-chat textarea { width: 100%; resize: vertical; border: 1px solid #dce5e0; border-radius: 8px; padding: 12px; font: inherit; }
+
+.garant-highlight { background: #fff1ad; color: #292511; padding: 1px 0; border-bottom: 2px solid #997600; box-decoration-break: clone; }
+.garant-highlight sup { font-weight: 700; }

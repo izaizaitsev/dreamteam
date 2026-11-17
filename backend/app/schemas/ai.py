@@ -1,8 +1,10 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+from ..services.garant_provenance import GarantReference
 
 
 class Draft(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    garant_references: list[GarantReference] = Field(default_factory=list)
     header: dict[str, str | None]
     body: str
     closing: str | None
