@@ -125,7 +125,9 @@ export function SettingsView({ onNotice }: Notice) {
   const [limitsCheckedAt, setLimitsCheckedAt] = useState("");
   const [garantToken, setGarantToken] = useState("");
   const [garantEnabled, setGarantEnabled] = useState(false);
-  const [giga, setGiga] = useState<{ configured: boolean; model: string } | null>(null);
+  const [giga, setGiga] = useState<{ configured: boolean; model: string; provider: "oauth" | "cloudru"; oauth_configured: boolean; cloud_configured: boolean; cloud_uses_embedding_key: boolean } | null>(null);
+  const [generationProvider, setGenerationProvider] = useState<"oauth" | "cloudru">("oauth");
+  const [cloudKey, setCloudKey] = useState("");
   const [embedding, setEmbedding] = useState<{ configured: boolean; model: string } | null>(null);
   const [health, setHealth] = useState<{ db: string; embedding: string } | null>(null);
   const [gigaKey, setGigaKey] = useState("");
@@ -134,14 +136,14 @@ export function SettingsView({ onNotice }: Notice) {
   const load = useCallback(async () => {
     try {
       const [gigaSettings, embeddingSettings, embeddingHealth, db] = await Promise.all([
-        request<{ configured: boolean; model: string }>("/api/settings/gigachat"),
+        request<{ configured: boolean; model: string; provider: "oauth" | "cloudru"; oauth_configured: boolean; cloud_configured: boolean; cloud_uses_embedding_key: boolean }>("/api/settings/gigachat"),
         request<{ configured: boolean; model: string }>("/api/settings/embedding"),
         request<{ status: string }>("/health/embedding"),
         request<{ status: string }>("/health/db"),
       ]);
       const garantSettings = await request<{ configured: boolean; enabled: boolean }>("/api/settings/garant");
       setGarant(garantSettings); setGarantEnabled(garantSettings.enabled);
-      setGiga(gigaSettings); setEmbedding(embeddingSettings);
+      setGiga(gigaSettings); setGenerationProvider(gigaSettings.provider); setEmbedding(embeddingSettings);
       setHealth({ db: db.status, embedding: embeddingHealth.status });
     } catch (error) { onNotice((error as Error).message, true); }
   }, [onNotice]);
@@ -163,10 +165,13 @@ export function SettingsView({ onNotice }: Notice) {
     finally { setBusy(false); }
   }
   async function saveGiga(event: React.FormEvent) {
-    event.preventDefault(); if (!gigaKey.trim()) { onNotice("Введите ключ GigaChat", true); return; }
-    setBusy(true);
-    try { await put("/api/settings/gigachat", { auth_key: gigaKey.trim() }); setGigaKey(""); await load(); onNotice("Ключ GigaChat сохранён"); }
-    catch (error) { onNotice((error as Error).message, true); }
+    event.preventDefault(); setBusy(true);
+    try {
+      await put("/api/settings/gigachat", { provider: generationProvider,
+        ...(gigaKey.trim() ? { auth_key: gigaKey.trim() } : {}),
+        ...(cloudKey.trim() ? { api_key: cloudKey.trim() } : {}) });
+      setGigaKey(""); setCloudKey(""); await load(); onNotice("Подключение GigaChat сохранено");
+    } catch (error) { onNotice((error as Error).message, true); }
     finally { setBusy(false); }
   }
   async function saveEmbedding(event: React.FormEvent) {
@@ -181,7 +186,7 @@ export function SettingsView({ onNotice }: Notice) {
     <div className="settings-grid">
       <section className="panel form-panel"><div className="section-kicker">ПРАВОВЫЕ ИСТОЧНИКИ</div><h2>Гарант Коннект</h2><p>Поиск норм, проверка статуса и редакций, получение правовых фрагментов для двух вариантов ответа.</p><Badge tone={garant?.configured ? "green" : "amber"}>{garant?.configured ? "Токен сохранён" : "Токен не задан"}</Badge><form className="form-stack" onSubmit={event => void saveGarant(event)}><label className="checkbox-line"><input type="checkbox" checked={garantEnabled} onChange={event => setGarantEnabled(event.target.checked)}/>Использовать Гарант при генерации</label><label htmlFor="garant-token">Токен Гаранта</label><input id="garant-token" type="password" autoComplete="new-password" value={garantToken} onChange={event => setGarantToken(event.target.value)} placeholder="Пустое поле сохраняет текущий токен"/><p className="muted">Настройки сохраняются на сервере. Запросы расходуют лимиты API. Правовую применимость проверяет юрист.</p><button className="button button-primary" disabled={busy || limitsBusy || garant === null}>Сохранить настройки Гаранта</button></form><div className="form-stack"><h3>Остаток лимитов текущего месяца</h3><p className="muted">Используется сохранённый токен. Новый токен сначала сохраните.</p><button className="button button-secondary" disabled={busy || limitsBusy || !garant?.configured} onClick={() => void checkGarantLimits()}>{limitsBusy ? "Проверяем…" : "Проверить остаток лимитов"}</button><div aria-live="polite">{limitsError && <div className="alert alert-red">{limitsError}</div>}{garantLimits !== null && <><p className="muted">Проверено: {limitsCheckedAt}</p>{garantLimits.length ? garantLimits.map((limit, index) => <div className="health-row" key={index}><div><strong>{limit.title}</strong><p className="muted">{limit.names.join(", ")}</p></div><Badge tone={limit.value > 0 ? "green" : "amber"}>{limit.value} осталось</Badge></div>) : <p>Гарант вернул пустой список лимитов.</p>}</>}</div></div></section>
       <section className="panel form-panel"><div className="section-kicker">ВЕКТОРИЗАЦИЯ</div><h2>Ключ embedding API</h2><p className="body-copy">Cloud.ru · <strong>{embedding?.model || "—"}</strong></p><div className="setting-status"><Badge tone={embedding?.configured ? "green" : "amber"}>{embedding?.configured ? "Ключ сохранён" : "Ключ не задан"}</Badge></div><p className="muted">Ключ скрыт после сохранения. Для сохранения при пересоздании контейнера задайте API_KEY в локальном .env.</p><form className="form-stack" onSubmit={event => void saveEmbedding(event)}><div className="field-group"><label htmlFor="embedding-key">API key</label><input id="embedding-key" type="password" autoComplete="new-password" value={embeddingKey} onChange={event => setEmbeddingKey(event.target.value)} placeholder="Введите ключ Cloud.ru"/></div><button className="button button-primary full-width" disabled={busy}>Сохранить ключ</button></form></section>
-      <section className="panel form-panel"><div className="section-kicker">ЯЗЫКОВАЯ МОДЕЛЬ</div><h2>Ключ GigaChat</h2><p className="body-copy">Модель: <strong>{giga?.model || "—"}</strong></p><div className="setting-status"><Badge tone={giga?.configured ? "green" : "amber"}>{giga?.configured ? "Ключ сохранён" : "Ключ не задан"}</Badge></div><p className="muted">Ключ не показывается после сохранения. Для постоянной настройки задайте GIGACHAT_AUTH_KEY в локальном .env.</p><form className="form-stack" onSubmit={event => void saveGiga(event)}><div className="field-group"><label htmlFor="giga-key">Authorization key</label><input id="giga-key" type="password" autoComplete="new-password" value={gigaKey} onChange={event => setGigaKey(event.target.value)} placeholder="Введите ключ"/></div><button className="button button-primary full-width" disabled={busy}>Сохранить ключ</button></form></section>
+      <section className="panel form-panel"><div className="section-kicker">ЯЗЫКОВАЯ МОДЕЛЬ</div><h2>Подключение GigaChat</h2><p>Активная модель: <strong>{giga?.model || "—"}</strong></p><Badge tone={giga?.configured ? "green" : "amber"}>{giga?.configured ? "Ключ задан" : "Ключ не задан"}</Badge><form className="form-stack" onSubmit={event => void saveGiga(event)}><div className="field-group"><label htmlFor="generation-provider">Способ подключения</label><select id="generation-provider" value={generationProvider} onChange={event => setGenerationProvider(event.target.value as "oauth" | "cloudru")}><option value="oauth">GigaChat напрямую · OAuth</option><option value="cloudru">Cloud.ru · API-ключ</option></select></div>{generationProvider === "oauth" ? <div className="field-group"><label htmlFor="giga-key">Authorization key GigaChat</label><input id="giga-key" type="password" autoComplete="new-password" value={gigaKey} onChange={event => setGigaKey(event.target.value)} placeholder="Пустое поле сохраняет текущий ключ"/><p className="muted">OAuth-токен получается автоматически. {giga?.oauth_configured ? "Authorization key сохранён." : "Authorization key не задан."}</p></div> : <div className="field-group"><p>Модель: GigaChat/GigaChat-3-Pro</p><label htmlFor="cloud-giga-key">API-ключ Cloud.ru</label><input id="cloud-giga-key" type="password" autoComplete="new-password" value={cloudKey} onChange={event => setCloudKey(event.target.value)} placeholder="Отдельный ключ (необязательно)"/><p className="muted">Если отдельный ключ не задан, используется сохранённый ключ embedding API. Пустое поле сохраняет текущий ключ. {giga?.cloud_uses_embedding_key ? "Сейчас используется ключ embedding." : "Сохранён отдельный ключ Cloud.ru."}</p></div>}<button className="button button-primary full-width" disabled={busy || !giga}>Сохранить подключение</button></form></section>
       <section className="panel diagnostics-panel"><div className="section-kicker">ДИАГНОСТИКА</div><h2>Состояние сервисов</h2>{([["База данных", health?.db], ["Embedding API", health?.embedding]] as const).map(([name, status]) => <div className="health-row" key={name}><div><span className={`health-dot ${status === "ok" || status === "configured" ? "healthy" : "unhealthy"}`}/><strong>{name}</strong></div><Badge tone={status === "ok" || status === "configured" ? "green" : "amber"}>{status || "проверяем"}</Badge></div>)}<div className="hint-box">Статус embedding показывает наличие ключа. Фактическое соединение проверяется при векторизации.</div></section>
     </div>
   </>;

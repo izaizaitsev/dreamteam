@@ -14,6 +14,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 from ..core.settings import settings
 from .credentials import gigachat_key
+from .generation_profile import profile, cloud_key, CLOUD_MODEL, CLOUD_URL, public_profile
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -131,36 +132,48 @@ class GigaChatClient:
         async with self.completion_lock:
             return await self._complete(messages)
 
+    @property
+    def model(self):
+        return public_profile()["model"]
+
     async def _complete(self, messages: list[dict]) -> dict:
+        config = profile()
+        cloud = config["provider"] == "cloudru"
+        model = CLOUD_MODEL if cloud else settings.gigachat_model
+        url = CLOUD_URL if cloud else settings.gigachat_url
+        api_key = cloud_key(config) if cloud else None
+        if cloud and not api_key:
+            raise ValueError("Добавьте API-ключ Cloud.ru в настройках")
         try:
-            verify = gigachat_tls_verify()
+            verify = True if cloud else gigachat_tls_verify()
         except Exception as exc:
             logger.error("GigaChat TLS configuration failed: error=%s", type(exc).__name__)
             raise
         async with httpx.AsyncClient(timeout=90, verify=verify) as client:
             for attempt in range(4):
                 started = time.perf_counter()
-                logger.info("GigaChat request: model=%s attempt=%d", settings.gigachat_model, attempt + 1)
+                logger.info("GigaChat request: model=%s attempt=%d", model, attempt + 1)
                 try:
-                    token = await self.access_token(force=attempt > 0 and previous_status == 401)
-                    response = await client.post(settings.gigachat_url.rstrip("/") + "/chat/completions",
+                    token = api_key if cloud else await self.access_token(force=attempt > 0 and previous_status == 401)
+                    response = await client.post(url.rstrip("/") + "/chat/completions",
                         headers={"Authorization": "Bearer " + token},
-                        json={"model": settings.gigachat_model, "messages": messages, "temperature": 0.1})
+                        json={"model": model, "messages": messages, "temperature": 0.5 if cloud else 0.1,
+                              **({"max_tokens": 2500, "presence_penalty": 0, "top_p": 0.95} if cloud else {})})
                 except Exception as exc:
                     status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
                     logger.error("GigaChat failed: model=%s attempt=%d status=%s error=%s elapsed_ms=%.0f",
-                                 settings.gigachat_model, attempt + 1, status, type(exc).__name__,
+                                 model, attempt + 1, status, type(exc).__name__,
                                  (time.perf_counter() - started) * 1000)
                     raise
                 previous_status = response.status_code
-                if response.status_code == 401 and attempt == 0:
+                if response.status_code == 401 and attempt == 0 and not cloud:
                     logger.warning("GigaChat retry: model=%s attempt=%d status=%d",
-                                   settings.gigachat_model, attempt + 1, response.status_code)
+                                   model, attempt + 1, response.status_code)
                     continue
                 if response.status_code == 429:
                     delay = rate_limit_delay(response, attempt)
                     logger.warning("GigaChat rate limited: model=%s attempt=%d status=429 retry_seconds=%.1f request_id=%s",
-                                   settings.gigachat_model, attempt + 1, delay, response.headers.get("X-Request-ID", "unknown"))
+                                   model, attempt + 1, delay, response.headers.get("X-Request-ID", "unknown"))
                     # Long provider cooldowns should return control to the user, never retry early.
                     if attempt == 3 or delay > 60:
                         raise GigaChatRateLimitError(delay)
@@ -168,7 +181,7 @@ class GigaChatClient:
                     continue
                 if response.status_code in (408, 500, 502, 503, 504) and attempt < 3:
                     logger.warning("GigaChat retry: model=%s attempt=%d status=%d",
-                                   settings.gigachat_model, attempt + 1, response.status_code)
+                                   model, attempt + 1, response.status_code)
                     await asyncio.sleep(2 ** attempt)
                     continue
                 try:
@@ -178,12 +191,12 @@ class GigaChatClient:
                         raise ValueError("GigaChat response must be a JSON object")
                 except Exception as exc:
                     logger.error("GigaChat failed: model=%s attempt=%d status=%d error=%s elapsed_ms=%.0f",
-                                 settings.gigachat_model, attempt + 1, response.status_code,
+                                 model, attempt + 1, response.status_code,
                                  type(exc).__name__, (time.perf_counter() - started) * 1000)
                     raise
                 usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
                 logger.info("GigaChat response: model=%s attempt=%d status=%d total_tokens=%s elapsed_ms=%.0f",
-                            settings.gigachat_model, attempt + 1, response.status_code,
+                            model, attempt + 1, response.status_code,
                             usage.get("total_tokens"), (time.perf_counter() - started) * 1000)
                 return data
         raise RuntimeError("GigaChat не ответил после повторов")
@@ -215,7 +228,7 @@ class GigaChatClient:
             except (ValueError, KeyError, IndexError, TypeError) as exc:
                 detail = response_error(exc)
                 logger.warning("GigaChat invalid structured response: model=%s schema=%s attempt=%d error=%s detail=%s finish_reason=%s characters=%d",
-                               settings.gigachat_model, schema.__name__, attempt + 1, type(exc).__name__,
+                               self.model, schema.__name__, attempt + 1, type(exc).__name__,
                                detail, finish_reason, len(content) if isinstance(content, str) else 0)
                 if attempt:
                     raise RuntimeError("GigaChat не вернул ответ нужной структуры: " + detail) from exc

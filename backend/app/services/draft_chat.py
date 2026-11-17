@@ -63,7 +63,7 @@ async def refine(draft_id: str, instruction: str, current_text: str, base_text: 
         "response_schema": DraftRevision.model_json_schema(),
     }
     started = time.perf_counter()
-    logger.info("Draft chat request: draft_id=%s model=%s", draft_id, settings.gigachat_model)
+    logger.info("Draft chat request: draft_id=%s model=%s", draft_id, ai.gigachat.model)
     try:
         parsed, usage = await ai.gigachat.structured(DraftRevision, REVISION_PROMPT, payload)
     except Exception as exc:
@@ -86,7 +86,7 @@ async def refine(draft_id: str, instruction: str, current_text: str, base_text: 
                          (s.uid(), draft_id, role, content, snapshot, s.now()))
         conn.execute("INSERT INTO audit VALUES (?,?,?,?,?,?)",
                      (s.uid(), draft["appeal_id"], "draft_refined", actor,
-                      json.dumps({"draft_id": draft_id, "model": settings.gigachat_model,
+                      json.dumps({"draft_id": draft_id, "model": ai.gigachat.model,
                                   "prompt_version": "draft-chat-v1", "usage": usage}), s.now()))
     logger.info("Draft chat response: draft_id=%s elapsed_ms=%.0f", draft_id, (time.perf_counter() - started) * 1000)
     return {"edited_text": parsed.full_text, "chat": history(draft_id)}

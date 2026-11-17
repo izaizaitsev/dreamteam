@@ -228,9 +228,9 @@ async def generate_draft(appeal_id: str) -> dict:
     s.execute("INSERT INTO drafts (id,appeal_id,ai_payload,edited_text,status,reviewer,reviewed_at,created_at) VALUES (?,?,?,?,?,?,?,?)",
               (draft_id, appeal_id, json.dumps(data, ensure_ascii=False), data["full_text"],
                "PENDING", None, None, s.now()))
-    s.result(appeal_id, "draft", {"draft_id": draft_id, **data}, settings.gigachat_model, PROMPT_VERSION)
+    s.result(appeal_id, "draft", {"draft_id": draft_id, **data}, ai.gigachat.model, PROMPT_VERSION)
     s.audit(appeal_id, "draft_generated", details={"draft_id": draft_id,
-            "model": settings.gigachat_model, "usage": usage, "template_id": template["id"] if template else None})
+            "model": ai.gigachat.model, "usage": usage, "template_id": template["id"] if template else None})
     set_status(appeal_id, "READY_FOR_REVIEW")
     return {"draft_id": draft_id, **data}
 

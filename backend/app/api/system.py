@@ -4,6 +4,7 @@ from ..repositories import sqlite as repository
 from ..core.settings import settings
 from ..integrations.credentials import gigachat_key, embedding_key
 from .dependencies import auth
+from ..integrations.generation_profile import public_profile
 
 router = APIRouter()
 
@@ -20,7 +21,7 @@ def health_db():
 
 @router.get("/health/gigachat", dependencies=[Depends(auth)])
 def health_gigachat():
-    return {"configured": bool(gigachat_key()), "model": settings.gigachat_model}
+    return public_profile()
 
 
 @router.get("/health/embedding", dependencies=[Depends(auth)])
@@ -33,8 +34,8 @@ def health_embedding():
 def config():
     return {"embedding_model": settings.embedding_model,
             "embedding_configured": bool(embedding_key()),
-            "gigachat_model": settings.gigachat_model,
-            "gigachat_configured": bool(gigachat_key())}
+            "gigachat_model": public_profile()["model"],
+            "gigachat_configured": public_profile()["configured"]}
 
 
 @router.get("/api/me")

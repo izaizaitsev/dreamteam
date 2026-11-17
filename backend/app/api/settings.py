@@ -1,6 +1,8 @@
 """Settings API routes."""
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
+from typing import Literal
+from ..integrations.generation_profile import public_profile, save_profile
 from .. import ai
 from ..repositories import sqlite as s
 from ..core.settings import settings
@@ -11,7 +13,9 @@ router = APIRouter()
 
 
 class GigaChatKeyInput(BaseModel):
-    auth_key: str = Field(min_length=16)
+    auth_key: str | None = Field(default=None, min_length=16, max_length=8192)
+    provider: Literal["oauth", "cloudru"] | None = None
+    api_key: str | None = Field(default=None, max_length=8192)
 
 
 class EmbeddingKeyInput(BaseModel):
@@ -21,18 +25,24 @@ class EmbeddingKeyInput(BaseModel):
 
 @router.get("/api/settings/gigachat", dependencies=[Depends(admin)])
 def gigachat_settings():
-    return {"configured": bool(gigachat_key()), "model": settings.gigachat_model}
+    return public_profile()
 
 
 
 @router.put("/api/settings/gigachat", dependencies=[Depends(admin)])
 async def put_gigachat_settings(body: GigaChatKeyInput):
-    save_gigachat_key(body.auth_key)
+    from fastapi import HTTPException
+    try:
+        save_profile(body.provider or public_profile()["provider"], body.api_key)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if body.auth_key is not None:
+        save_gigachat_key(body.auth_key)
     async with ai.gigachat.lock:
         ai.gigachat.token = None
         ai.gigachat.expires_at = 0
-    s.audit(None, "gigachat_key_updated", details={"source": "web_settings"})
-    return {"configured": True, "model": settings.gigachat_model}
+    s.audit(None, "gigachat_key_updated", details={"source": "web_settings", "provider": public_profile()["provider"]})
+    return public_profile()
 
 
 @router.get("/api/settings/embedding", dependencies=[Depends(admin)])
