@@ -14,7 +14,7 @@ from app.main import app
 from app.core.settings import settings
 from app.integrations.credentials import gigachat_key
 from app.services.template_documents import DOCX_MEDIA_TYPE
-from app.repositories import sqlite as s
+from app.repositories import database as s
 
 
 class WorkflowTest(unittest.TestCase):
@@ -59,6 +59,37 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(response.status_code, 502)
         self.assertIn("сертификат", response.json()["detail"])
         self.assertEqual(self.client.get(f"/api/appeals/{appeal_id}").json()["status"], "ERROR")
+
+    def test_manual_appeal_opens_as_new_and_can_generate_a_draft(self):
+        self.assertEqual(self.client.post("/api/appeals", json={"text": "  "}).status_code, 400)
+        created = self.client.post("/api/appeals", json={
+            "title": " Тема ", "text": "Описание обращения", "applicant_name": " Заявитель ",
+        })
+        self.assertEqual(created.status_code, 201, created.text)
+        appeal_id = created.json()["id"]
+        path = f"/api/appeals/{appeal_id}"
+        card = self.client.get(path).json()
+        self.assertEqual((card["status"], card["source"], card["title"], card["applicant_name"]),
+                         ("NEW", "Вручную", "Тема", "Заявитель"))
+        self.assertTrue(card["external_id"].startswith("MANUAL-"))
+        self.assertIsNone(card["draft"])
+        self.assertEqual(card["audit"][0]["action"], "appeal_created")
+        self.assertIn(appeal_id, [row["id"] for row in self.client.get("/api/appeals").json()])
+
+        instruction = "Ответь в двух абзацах"
+        self.assertEqual(self.client.post(f"{path}/generate-draft", json={"instruction": "x" * 4001}).status_code, 422)
+        with patch.object(ai.gigachat, "structured", new_callable=AsyncMock,
+                          return_value=(ai.Draft(header={}, body="Ответ", closing=None), {})) as model, \
+             patch("app.services.legal_research.collect", new_callable=AsyncMock, return_value=None):
+            generated = self.client.post(f"{path}/generate-draft", json={"instruction": f" {instruction} "})
+        self.assertEqual(generated.status_code, 200, generated.text)
+        model_payload = model.await_args.args[2]
+        self.assertEqual(model_payload["user_instruction"], instruction)
+        self.assertEqual(model_payload["appeal"]["text"], "Описание обращения")
+        saved = self.client.get(path).json()
+        self.assertEqual(saved["text"], "Описание обращения")
+        self.assertEqual(saved["draft"]["edited_text"], "Ответ")
+        self.assertEqual(saved["draft"]["ai_payload"]["generation_instruction"], instruction)
 
     def test_word_templates_are_indexed_retrieved_and_sent_in_full(self):
         from app.services import template_index
@@ -115,8 +146,9 @@ class WorkflowTest(unittest.TestCase):
              patch("app.services.legal_research.collect", new_callable=AsyncMock, return_value=None):
             draft = self.client.post(f"/api/appeals/{appeal_id}/generate-draft")
         self.assertEqual(draft.status_code, 200, draft.text)
-        search.assert_awaited_once_with("response_templates", [0.1, 0.2], 3, [template_id])
-        self.assertEqual(model.call_count, 2)
+        search.assert_awaited_once_with("response_templates", [0.1, 0.2], 2, [template_id])
+        model.assert_awaited_once()
+        self.assertNotIn("variants", draft.json())
         self.assertEqual(draft.json()["templates"], templates)
         self.assertEqual(draft.json()["full_text"], "Сформированный ответ")
 

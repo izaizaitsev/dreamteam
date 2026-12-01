@@ -53,6 +53,10 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set a unique administrator password of at least 12 characters}
       SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-28800}
       SESSION_COOKIE_SECURE: "true"
+      PGHOST: postgres
+      PGDATABASE: dreamteam
+      PGUSER: dreamteam
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set a unique PostgreSQL password}
       DATABASE_PATH: /data/appeals.sqlite3
       STORAGE_BASE_PATH: /data/documents
       GIGACHAT_AUTH_KEY_FILE: /data/gigachat_auth_key
@@ -73,7 +77,27 @@ services:
     volumes:
       - app-data:/data
     depends_on:
-      - qdrant
+      qdrant:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    networks:
+      - app
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: dreamteam
+      POSTGRES_USER: dreamteam
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a unique PostgreSQL password}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "dreamteam", "-d", "dreamteam"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
     networks:
       - app
 
@@ -92,6 +116,7 @@ networks:
   app:
 
 volumes:
+  postgres-data:
   app-data:
   qdrant-storage:
   caddy-data:

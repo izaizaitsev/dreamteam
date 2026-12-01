@@ -45,6 +45,6 @@ export function formatDate(value?: string | null) {
   return Number.isNaN(date.valueOf()) ? value : new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "short", year: "numeric" }).format(date);
 }
 
-export function EmptyState({ icon = "inbox", title, text }: { icon?: IconName; title: string; text: string }) {
-  return <div className="empty-state"><span className="empty-icon"><Icon name={icon} size={26}/></span><strong>{title}</strong><p>{text}</p></div>;
+export function EmptyState({ icon = "inbox", title, text }: { icon?: IconName; title: string; text?: string }) {
+  return <div className="empty-state"><span className="empty-icon"><Icon name={icon} size={26}/></span><strong>{title}</strong>{text && <p>{text}</p>}</div>;
 }

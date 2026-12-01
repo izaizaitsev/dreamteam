@@ -14,6 +14,8 @@ class Settings:
     session_ttl_seconds: int = int(os.getenv("SESSION_TTL_SECONDS", "28800"))
     session_cookie_secure: bool = os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true"
     database_path: str = os.getenv("DATABASE_PATH", "app/data/appeals.sqlite3")
+    database_url: str = os.getenv("DATABASE_URL", "")
+    database_host: str = os.getenv("PGHOST", "")
     storage_base_path: str = os.getenv("STORAGE_BASE_PATH", "app/data/documents")
     gigachat_key_path: str = os.getenv("GIGACHAT_AUTH_KEY_FILE", "app/data/gigachat_auth_key")
     embedding_key_path: str = os.getenv("EMBEDDING_API_KEY_FILE", "app/data/embedding_api_key")

@@ -27,3 +27,10 @@
 
 .garant-highlight { background: #fff1ad; color: #292511; padding: 1px 0; border-bottom: 2px solid #997600; box-decoration-break: clone; }
 .garant-highlight sup { font-weight: 700; }
+
+.appeal-list-actions{display:flex;flex-wrap:wrap;gap:8px}
+.appeal-create-panel{margin-bottom:22px}
+
+.appeal-detail{display:grid;gap:18px;min-width:0}
+.appeal-compose-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(290px,1fr);gap:18px;align-items:start}
+@media(max-width:900px){.appeal-compose-grid{grid-template-columns:minmax(0,1fr)}}

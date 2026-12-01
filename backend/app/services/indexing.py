@@ -1,5 +1,5 @@
 from .. import ai
-from ..repositories import sqlite as s
+from ..repositories import database as s
 from ..core.settings import settings
 
 

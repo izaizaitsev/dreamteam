@@ -1,6 +1,6 @@
 """Health and public configuration routes."""
 from fastapi import APIRouter, Depends
-from ..repositories import sqlite as repository
+from ..repositories import database as repository
 from ..core.settings import settings
 from ..integrations.credentials import gigachat_key, embedding_key
 from .dependencies import auth

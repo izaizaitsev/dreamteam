@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 from typing import Literal
 from ..integrations.generation_profile import public_profile, save_profile
 from .. import ai
-from ..repositories import sqlite as s
+from ..repositories import database as s
 from ..core.settings import settings
 from ..integrations.credentials import gigachat_key, save_gigachat_key, embedding_key, save_embedding_key
 from .dependencies import admin

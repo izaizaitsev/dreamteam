@@ -1,7 +1,7 @@
 """Index API routes."""
 from fastapi import APIRouter, Depends
 from .. import ai
-from ..repositories import sqlite as s
+from ..repositories import database as s
 from ..services.indexing import index_case
 from ..services import template_index
 from ..core.settings import settings

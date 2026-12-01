@@ -23,6 +23,10 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-28800}
       SESSION_COOKIE_SECURE: "false"
+      PGHOST: postgres
+      PGDATABASE: dreamteam
+      PGUSER: dreamteam
+      PGPASSWORD: ${POSTGRES_PASSWORD:-dreamteam-local}
       DATABASE_PATH: /data/appeals.sqlite3
       STORAGE_BASE_PATH: /data/documents
       GIGACHAT_AUTH_KEY_FILE: /data/gigachat_auth_key
@@ -50,7 +54,10 @@ services:
     volumes:
       - app-data:/data
     depends_on:
-      - qdrant
+      qdrant:
+        condition: service_started
+      postgres:
+        condition: service_healthy
     networks:
       - rag-network
 
@@ -63,6 +70,23 @@ services:
       BACKEND_INTERNAL_URL: http://backend:8000
     depends_on:
       - backend
+    networks:
+      - rag-network
+
+  postgres:
+    image: postgres:17-alpine
+    restart: ${RESTART_POLICY:-unless-stopped}
+    environment:
+      POSTGRES_DB: dreamteam
+      POSTGRES_USER: dreamteam
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dreamteam-local}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "dreamteam", "-d", "dreamteam"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
     networks:
       - rag-network
 
@@ -86,6 +110,7 @@ networks:
     name: ${DOCKER_NETWORK_NAME:-rag-network}
 
 volumes:
+  postgres-data:
   app-data:
     name: practicum3-app-data
   qdrant-storage:

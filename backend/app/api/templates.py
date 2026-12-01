@@ -7,7 +7,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from ..core.settings import settings
-from ..repositories import sqlite as s
+from ..repositories import database as s
 from ..services import template_index
 from ..services.template_documents import DOCX_MEDIA_TYPE, MAX_DOCUMENT_BYTES, read_template
 from .dependencies import admin, ai_failure, auth
@@ -30,13 +30,12 @@ def validate_name(name: str) -> str:
 @router.get("/api/templates", dependencies=[Depends(auth)])
 def templates(page: int | None = Query(default=None, ge=1)):
     query = f"""SELECT id,name,filename,body,created_at,
-                       COALESCE({template_index.CURRENT_INDEX}, 0) AS indexed
+                       COALESCE({template_index.CURRENT_INDEX}, FALSE) AS indexed
                 FROM response_templates ORDER BY created_at DESC,id"""
     params: tuple[str | int, ...] = (settings.embedding_model,)
-    with s.db() as conn:
+    with s.db(snapshot=page is not None) as conn:
         if page is not None:
-            conn.execute("BEGIN")
-            total = conn.execute("SELECT COUNT(*) FROM response_templates").fetchone()[0]
+            total = conn.execute("SELECT COUNT(*) AS total FROM response_templates").fetchone()["total"]
             pages = max(1, (total + TEMPLATES_PER_PAGE - 1) // TEMPLATES_PER_PAGE)
             page = min(page, pages)
             query += " LIMIT ? OFFSET ?"

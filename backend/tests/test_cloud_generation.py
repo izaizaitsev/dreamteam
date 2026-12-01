@@ -39,6 +39,8 @@ class CloudGenerationTests(unittest.IsolatedAsyncioTestCase):
             body = json.loads(request.content)
             self.assertEqual(body['model'], gp.CLOUD_MODEL)
             self.assertEqual(body['max_tokens'], 2500)
+            self.assertEqual(body['temperature'], 0.1)
+            self.assertNotIn('top_p', body)
             return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps({'header': {}, 'body': 'Answer', 'closing': None})}}], 'usage': {'total_tokens': 20}})
         real_client = httpx.AsyncClient
         def factory(**kwargs):

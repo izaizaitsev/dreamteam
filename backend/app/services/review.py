@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 from docx import Document
-from ..repositories import sqlite as repository
+from ..repositories import database as repository
 from ..core.settings import settings
 from .processing import set_status
 

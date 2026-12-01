@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from ..core.settings import settings
 from ..core.sessions import COOKIE_NAME, credential_version, token_hash
-from ..repositories import sqlite as storage
+from ..repositories import database as storage
 from .dependencies import auth
 
 router = APIRouter(prefix="/api/auth")

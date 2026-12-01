@@ -54,7 +54,7 @@ export default function Dashboard({ onLogout }: { onLogout: () => void }) {
       <header className="topbar"><button className="menu-button" aria-label="Открыть меню" onClick={() => setSidebarOpen(true)}><Icon name="grid"/></button><div className="breadcrumbs"><span>DreamTeam</span><Icon name="chevron" size={14}/><strong>{pageTitle}</strong></div><div className="topbar-right"><span className="role-label"><Icon name="shield" size={15}/>{role}</span><span className="avatar">{role[0]}</span><button className="button button-quiet" onClick={onLogout}>Выйти</button></div></header>
       <main className="content-wrap">
         {view === "appeals" && <Appeals key={selected || "list"} selected={selected} onSelect={setSelected} role={role} {...common}/>}
-        {view === "import" && <ImportView onOpenAppeal={(id) => { setSelected(id); setView("appeals"); }} {...common}/>}
+        {view === "import" && <ImportView {...common}/>}
         {view === "templates" && <TemplatesView {...common}/>}
         {view === "index" && <IndexView {...common}/>}
         {view === "audit" && <AuditView {...common}/>}

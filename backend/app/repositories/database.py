@@ -1,4 +1,4 @@
-"""Small transactional store for the local MVP."""
+"""Transactional application storage."""
 from __future__ import annotations
 
 import json
@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..core.settings import settings
+from . import postgres
 
 
 def now() -> str:
@@ -62,11 +63,22 @@ CREATE TABLE IF NOT EXISTS audit (
  actor TEXT, details TEXT NOT NULL, created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS audit_appeal ON audit(appeal_id,created_at);
+CREATE TABLE IF NOT EXISTS admin_sessions (
+ token_hash TEXT PRIMARY KEY, expires_at BIGINT NOT NULL, credential_version TEXT NOT NULL
+);
 """
 
 
 @contextmanager
-def db():
+def db(*, snapshot: bool = False):
+    database_url = getattr(settings, "database_url", "")
+    database_host = getattr(settings, "database_host", "")
+    if database_url or database_host:
+        with postgres.connect(database_url, database_host) as conn:
+            if snapshot:
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            yield conn
+        return
     path = Path(settings.database_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=30)
@@ -74,6 +86,8 @@ def db():
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=30000")
     try:
+        if snapshot:
+            conn.execute("BEGIN")
         yield conn
         conn.commit()
     except Exception:
@@ -85,6 +99,9 @@ def db():
 
 def init_db():
     with db() as conn:
+        if isinstance(conn, postgres.Connection):
+            postgres.initialize(conn, SCHEMA, Path(settings.database_path))
+            return
         conn.executescript(SCHEMA)
         columns = {row[1] for row in conn.execute("PRAGMA table_info(drafts)")}
         if "document_uri" not in columns:
@@ -113,13 +130,13 @@ def execute(query: str, params: tuple = ()):
 def result(appeal_id: str, kind: str, payload: object, model: str | None = None,
            prompt_version: str | None = None):
     with db() as conn:
-        conn.execute("INSERT INTO results VALUES (?,?,?,?,?,?,?)",
+        conn.execute("INSERT INTO results (id,appeal_id,kind,payload,model,prompt_version,created_at) VALUES (?,?,?,?,?,?,?)",
                      (uid(), appeal_id, kind, json.dumps(payload, ensure_ascii=False),
                       model, prompt_version, now()))
 
 
 def latest(appeal_id: str, kind: str) -> dict | None:
-    row = one("SELECT * FROM results WHERE appeal_id=? AND kind=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
+    row = one("SELECT payload FROM results WHERE appeal_id=? AND kind=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
               (appeal_id, kind))
     return json.loads(row["payload"]) if row else None
 

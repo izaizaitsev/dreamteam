@@ -6,7 +6,7 @@ from ..integrations.embedding import embed
 from ..integrations.vector_store import (
     TEMPLATE_COLLECTION, delete_collection, delete_template_point, search_points, upsert_point,
 )
-from ..repositories import sqlite as s
+from ..repositories import database as s
 
 _index_lock = asyncio.Lock()
 CURRENT_INDEX = "indexed_at IS NOT NULL AND embedding_model=? AND indexed_name=name"
@@ -33,7 +33,7 @@ async def index_templates(*, rebuild: bool = False) -> dict:
             s.execute("UPDATE response_templates SET indexed_at=NULL")
             await delete_collection(TEMPLATE_COLLECTION)
         rows = s.all_rows(
-            f"SELECT id FROM response_templates WHERE NOT COALESCE({CURRENT_INDEX}, 0) ORDER BY created_at,id",
+            f"SELECT id FROM response_templates WHERE NOT COALESCE({CURRENT_INDEX}, FALSE) ORDER BY created_at,id",
             (settings.embedding_model,))
         report = {"total": len(rows), "indexed": 0, "errors": []}
         for row in rows:
@@ -66,7 +66,7 @@ async def find_templates(text: str) -> list[dict]:
         rows = s.all_rows(query, params)
         if not rows:
             return []
-        hits = await search_points(TEMPLATE_COLLECTION, vector, 3, [row["id"] for row in rows])
+        hits = await search_points(TEMPLATE_COLLECTION, vector, 2, [row["id"] for row in rows])
         templates = []
         for hit in hits:
             template = s.one("SELECT id,name,body FROM response_templates WHERE id=?", (hit["id"],))

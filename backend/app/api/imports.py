@@ -6,8 +6,8 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from docx import Document
-from ..repositories import sqlite as s
-from ..services.importers import BitrixJsonAdapter, records, normalize_text
+from ..repositories import database as s
+from ..services.importers import BitrixJsonAdapter, insert_appeal, records, normalize_text
 from ..services.indexing import index_case
 from ..core.settings import settings
 from .dependencies import auth, admin, fail
@@ -40,15 +40,8 @@ async def import_appeals(request: Request):
                 report["updated"] += 1
                 s.audit(existing["id"], "appeal_updated")
             else:
-                new_id = s.uid()
-                s.execute("INSERT INTO appeals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (new_id, dto.external_id, dto.source, dto.title, dto.text, dto.applicant_name,
-                     dto.applicant_type, dto.building_id, dto.apartment_id,
-                     str(dto.received_at) if dto.received_at else None,
-                     str(dto.due_at) if dto.due_at else None, dto.status,
-                     json.dumps(dto.raw_payload, ensure_ascii=False), "NEW", None, s.now(), s.now()))
+                insert_appeal(dto, "appeal_imported")
                 report["created"] += 1
-                s.audit(new_id, "appeal_imported")
         except Exception as exc:
             report["errors"].append({"row": index + 1, "message": str(exc)})
     return report

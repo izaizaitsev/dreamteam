@@ -1,7 +1,7 @@
 """FastAPI composition root."""
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
-from .repositories import sqlite as storage
+from .repositories import database as storage
 from .api import auth, system, settings, imports, appeals, drafts, templates, index, audit
 from .core.sessions import init_sessions
 

@@ -2,7 +2,7 @@
 import hashlib
 import time
 from .settings import settings
-from ..repositories import sqlite as storage
+from ..repositories import database as storage
 
 COOKIE_NAME = "dreamteam_session"
 
@@ -20,9 +20,6 @@ def init_sessions():
         raise RuntimeError("Set ADMIN_PASSWORD to at least 12 characters before starting the application")
     if settings.session_ttl_seconds <= 0:
         raise RuntimeError("SESSION_TTL_SECONDS must be positive")
-    storage.execute("""CREATE TABLE IF NOT EXISTS admin_sessions (
-        token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, credential_version TEXT NOT NULL
-    )""")
 
 
 def valid_session(token: str | None) -> bool:

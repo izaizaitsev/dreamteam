@@ -13,6 +13,8 @@ class Draft(BaseModel):
     factual_section: str = ""
     work_section: str = ""
     legal_section: str = ""
+    legal_claims: list[str] = Field(default_factory=list)
+    instruction_warning: str | None = None
     closing_section: str = ""
     # The application assembles the final text from header, subject, body and closing.
     full_text: str = ""

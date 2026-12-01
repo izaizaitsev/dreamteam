@@ -5,7 +5,7 @@ import time
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .. import ai
 from ..core.settings import settings
-from ..repositories import sqlite as s
+from ..repositories import database as s
 from .review import ReviewError, pending_draft
 from .garant_provenance import GarantReference, validate_references
 from .draft_prompt import GARANT_PROVENANCE_PROMPT
@@ -94,7 +94,7 @@ async def refine(draft_id: str, instruction: str, current_text: str, base_text: 
             raise ReviewError(409, "Черновик изменён или рассмотрен во время запроса. Обновите карточку")
         for role, content, snapshot in (("user", instruction, current_text),
                                         ("assistant", parsed.message, parsed.full_text)):
-            conn.execute("INSERT INTO draft_chat VALUES (?,?,?,?,?,?)",
+            conn.execute("INSERT INTO draft_chat (id,draft_id,role,content,snapshot_text,created_at) VALUES (?,?,?,?,?,?)",
                          (s.uid(), draft_id, role, content, snapshot, s.now()))
         conn.execute("INSERT INTO audit VALUES (?,?,?,?,?,?)",
                      (s.uid(), draft["appeal_id"], "draft_refined", actor,

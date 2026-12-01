@@ -157,8 +157,8 @@ class GigaChatClient:
                     token = api_key if cloud else await self.access_token(force=attempt > 0 and previous_status == 401)
                     response = await client.post(url.rstrip("/") + "/chat/completions",
                         headers={"Authorization": "Bearer " + token},
-                        json={"model": model, "messages": messages, "temperature": 0.5 if cloud else 0.1,
-                              **({"max_tokens": 2500, "presence_penalty": 0, "top_p": 0.95} if cloud else {})})
+                        json={"model": model, "messages": messages, "temperature": 0.1,
+                              **({"max_tokens": 2500, "presence_penalty": 0} if cloud else {})})
                 except Exception as exc:
                     status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
                     logger.error("GigaChat failed: model=%s attempt=%d status=%s error=%s elapsed_ms=%.0f",

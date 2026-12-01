@@ -1,8 +1,12 @@
 """Bitrix export boundary. Change mappings here when a real export is available."""
 from __future__ import annotations
-from datetime import datetime
-from pydantic import BaseModel, Field, field_validator
+import json
 import re
+from datetime import datetime
+
+from pydantic import BaseModel, Field, field_validator
+
+from ..repositories import database as s
 
 
 def normalize_text(value: str) -> str:
@@ -53,6 +57,19 @@ class BitrixJsonAdapter:
             received_at=row.get("received_at"), due_at=row.get("due_at"),
             status=row.get("status") or row.get("STATUS_ID"), raw_payload=row,
         )
+
+
+def insert_appeal(dto: AppealImportDTO, action: str) -> str:
+    appeal_id = s.uid()
+    now = s.now()
+    with s.db() as conn:
+        conn.execute("INSERT INTO appeals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (appeal_id, dto.external_id, dto.source, dto.title, dto.text, dto.applicant_name,
+             dto.applicant_type, dto.building_id, dto.apartment_id,
+             str(dto.received_at) if dto.received_at else None, str(dto.due_at) if dto.due_at else None,
+             dto.status, json.dumps(dto.raw_payload, ensure_ascii=False), "NEW", None, now, now))
+        conn.execute("INSERT INTO audit VALUES (?,?,?,?,?,?)", (s.uid(), appeal_id, action, None, "{}", now))
+    return appeal_id
 
 
 def records(payload):

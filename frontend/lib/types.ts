@@ -27,13 +27,14 @@ export type SimilarCase = {
 export type GarantReference = { text: string; topic: number; source_quote: string };
 
 export type DraftPayload = {
+  generation_instruction?: string;
+  instruction_warning?: string | null;
   garant_references?: GarantReference[];
-  variants?: { number: number; full_text: string; garant_references?: GarantReference[] }[];
-  garant_report?: { checked_at: string; notice: string; warnings: string[]; sources: { topic: number; name: string; url: string; status?: string; text: string }[] };
+  variants?: { garant_references?: GarantReference[] }[];
+  garant_report?: { checked_at: string; notice: string; warnings: string[]; sources: { topic: number; name: string; url: string; status?: string; text: string }[] } | null;
   full_text: string;
   missing_information: string[];
   warnings: string[];
-  templates?: { id: string; name: string; body: string }[];
   template_code?: string;
   template_version?: number;
 };

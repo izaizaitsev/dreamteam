@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from app.services.garant_provenance import validate_references, GarantReference
 from app.services import draft_chat
-from app.repositories import sqlite as s
+from app.repositories import database as s
 
 REPORT = {'sources': [{'topic': 1, 'text': 'The law requires maintenance.', 'name': 'Law', 'url': 'https://internet.garant.ru/#/document/1'}]}
 REF = {'text': 'Maintenance is required.', 'topic': 1, 'source_quote': 'requires maintenance'}

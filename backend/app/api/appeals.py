@@ -1,13 +1,37 @@
 """Appeals API routes."""
 import json
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from ..services import processing as p
-from ..repositories import sqlite as s
+from ..repositories import database as s
+from ..services.importers import AppealImportDTO, insert_appeal
 from ..services.indexing import index_case
-from .dependencies import auth, lawyer, fail, ai_failure
+from .dependencies import admin, auth, lawyer, fail, ai_failure
 
 router = APIRouter()
+
+
+class ManualAppealInput(BaseModel):
+    text: str = Field(min_length=1)
+    title: str | None = None
+    applicant_name: str | None = None
+
+
+@router.post("/api/appeals", status_code=201, dependencies=[Depends(admin)])
+def create_appeal(body: ManualAppealInput):
+    fields = {
+        "external_id": f"MANUAL-{s.uid()}",
+        "source": "Вручную",
+        "received_at": s.now(),
+        "text": body.text,
+        "title": (body.title or "").strip() or None,
+        "applicant_name": (body.applicant_name or "").strip() or None,
+    }
+    try:
+        dto = AppealImportDTO(**fields, raw_payload=fields)
+    except ValidationError as exc:
+        raise HTTPException(400, "Введите текст обращения") from exc
+    return {"id": insert_appeal(dto, "appeal_created")}
 
 
 @router.get("/api/appeals", dependencies=[Depends(auth)])
@@ -17,7 +41,7 @@ def appeals(status: str | None = None, q: str | None = None):
     if status:
         query += " AND status=?"; params.append(status)
     if q:
-        query += " AND (text LIKE ? OR external_id LIKE ? OR title LIKE ?)"
+        query += " AND (LOWER(text) LIKE LOWER(?) OR LOWER(external_id) LIKE LOWER(?) OR LOWER(title) LIKE LOWER(?))"
         params.extend(["%" + q + "%"] * 3)
     query += " ORDER BY created_at DESC LIMIT 500"
     return s.all_rows(query, tuple(params))
@@ -60,13 +84,15 @@ def context(appeal_id: str):
 
 
 
+class DraftGenerationInput(BaseModel):
+    instruction: str = Field(default="", max_length=4000)
+
+
 @router.post("/api/appeals/{appeal_id}/generate-draft", dependencies=[Depends(lawyer)])
-async def generate(appeal_id: str):
+async def generate(appeal_id: str, body: DraftGenerationInput | None = None):
     try:
-        return await p.generate_draft(appeal_id)
+        return await p.create_draft(appeal_id, body.instruction.strip() if body else "")
     except Exception as exc:
-        if s.one("SELECT id FROM appeals WHERE id=?", (appeal_id,)):
-            p.set_status(appeal_id, "ERROR", f"DRAFTING: {exc}")
         ai_failure(exc)
 
 

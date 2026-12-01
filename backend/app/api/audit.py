@@ -1,6 +1,6 @@
 """Audit API routes."""
 from fastapi import APIRouter, Depends
-from ..repositories import sqlite as s
+from ..repositories import database as s
 from .dependencies import admin
 
 router = APIRouter()

@@ -35,23 +35,63 @@ class GarantTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await collect('query'))['warnings'])
 
 
-class AlternativesTests(unittest.IsolatedAsyncioTestCase):
-    async def test_both_variants_persist_in_one_draft(self):
+class DraftVerificationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_garant_checks_single_draft_and_flags_unsupported_claims(self):
         from app.services import processing
+        from app.services.legal_research import DraftCheck
+        from app.services.garant_provenance import GarantReference
         from app.schemas.ai import Draft
-        row = dict(raw_payload='{}', title='Topic', text='Appeal', applicant_name=None, received_at=None)
-        first = Draft(header={}, body='First answer', closing=None)
-        second = Draft(header={}, body='Second answer', closing=None)
-        with patch.object(processing, 'appeal', return_value=row), patch.object(processing, 'load_context', return_value=[]), patch.object(processing, 'find_templates', new_callable=AsyncMock, return_value=[]), patch.object(processing.s, 'latest', return_value=[]), patch.object(processing, 'set_status'), patch.object(processing.s, 'execute') as execute, patch.object(processing.s, 'result'), patch.object(processing.s, 'audit'), patch('app.services.legal_research.collect', new_callable=AsyncMock, return_value=None), patch.object(processing.ai.gigachat, 'structured', new_callable=AsyncMock, side_effect=[(first, {}), (second, {})]):
-            result = await processing.generate_draft('appeal')
-            self.assertEqual([v['full_text'] for v in result['variants']], ['First answer', 'Second answer'])
-            self.assertEqual(execute.call_count, 1)
 
-    async def test_second_failure_preserves_previous_draft(self):
-        from app.services import processing
-        from app.schemas.ai import Draft
         row = dict(raw_payload='{}', title='Topic', text='Appeal', applicant_name=None, received_at=None)
-        with patch.object(processing, 'appeal', return_value=row), patch.object(processing, 'load_context', return_value=[]), patch.object(processing, 'find_templates', new_callable=AsyncMock, return_value=[]), patch.object(processing.s, 'latest', return_value=[]), patch.object(processing, 'set_status'), patch.object(processing.s, 'execute') as execute, patch('app.services.legal_research.collect', new_callable=AsyncMock, return_value=None), patch.object(processing.ai.gigachat, 'structured', new_callable=AsyncMock, side_effect=[(Draft(header={}, body='First', closing=None), {}), RuntimeError('upstream')]):
+        candidates = [{"id": str(i), "appeal_text": "Earlier appeal", "decision_text": None}
+                      for i in range(7)]
+        supported = "A confirmed legal statement."
+        unsupported = "An unconfirmed deadline."
+        report = {"sources": [{"topic": 1, "text": "Exact language in current law."}], "warnings": []}
+        events = []
+
+        async def model(schema, system, payload):
+            if schema is Draft:
+                self.assertNotIn("garant_report", payload)
+                self.assertEqual([c["id"] for c in payload["similar_cases"]], ["0", "1", "2", "3", "4"])
+                events.append("draft")
+                return Draft(header={}, body=f"{supported} {unsupported}", closing=None,
+                             legal_claims=[supported, unsupported]), {}
+            self.assertIs(schema, DraftCheck)
+            self.assertEqual(payload["full_text"], f"{supported} {unsupported}")
+            events.append("verify")
+            return DraftCheck(
+                references=[
+                    GarantReference(text=supported, topic=1, source_quote="Exact language in current law."),
+                    GarantReference(text=unsupported, topic=1, source_quote="Fabricated quotation"),
+                ],
+                warnings=[],
+            ), {}
+
+        async def collect_after_generation(query):
+            self.assertEqual(query, f"{supported}\n{unsupported}")
+            events.append("garant")
+            return report
+
+        with patch.object(processing, "appeal", return_value=row), \
+             patch.object(processing, "load_context", return_value=[]), \
+             patch.object(processing, "find_templates", new_callable=AsyncMock, return_value=[]), \
+             patch.object(processing.s, "latest", return_value=candidates), \
+             patch.object(processing, "set_status"), patch.object(processing.s, "execute"), \
+             patch.object(processing.s, "result"), patch.object(processing.s, "audit"), \
+             patch("app.services.legal_research.collect", side_effect=collect_after_generation), \
+             patch.object(processing.ai.gigachat, "structured", side_effect=model):
+            result = await processing.generate_draft("appeal")
+
+        self.assertEqual(events, ["draft", "garant", "verify"])
+        self.assertNotIn("variants", result)
+        self.assertEqual([ref["text"] for ref in result["garant_references"]], [supported])
+        self.assertIn(unsupported, result["garant_report"]["warnings"][0])
+
+    async def test_generation_failure_preserves_previous_draft(self):
+        from app.services import processing
+        row = dict(raw_payload='{}', title='Topic', text='Appeal', applicant_name=None, received_at=None)
+        with patch.object(processing, 'appeal', return_value=row), patch.object(processing, 'load_context', return_value=[]), patch.object(processing, 'find_templates', new_callable=AsyncMock, return_value=[]), patch.object(processing.s, 'latest', return_value=[]), patch.object(processing, 'set_status'), patch.object(processing.s, 'execute') as execute, patch('app.services.legal_research.collect', new_callable=AsyncMock, return_value=None), patch.object(processing.ai.gigachat, 'structured', new_callable=AsyncMock, side_effect=RuntimeError('upstream')):
             with self.assertRaises(RuntimeError):
                 await processing.generate_draft('appeal')
             execute.assert_not_called()

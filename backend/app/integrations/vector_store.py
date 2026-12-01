@@ -60,7 +60,7 @@ async def delete_template_point(template_id: str):
 
 
 async def retrieve(vector: list[float]) -> list[dict]:
-    return await search_points(COLLECTION, vector, settings.retrieval_top_k)
+    return await search_points(COLLECTION, vector, max(5, settings.retrieval_top_k))
 
 
 async def search_points(collection: str, vector: list[float], limit: int,
