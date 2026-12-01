@@ -42,7 +42,7 @@ class AlternativesTests(unittest.IsolatedAsyncioTestCase):
         row = dict(raw_payload='{}', title='Topic', text='Appeal', applicant_name=None, received_at=None)
         first = Draft(header={}, body='First answer', closing=None)
         second = Draft(header={}, body='Second answer', closing=None)
-        with patch.object(processing, 'appeal', return_value=row), patch.object(processing, 'load_context', return_value=[]), patch.object(processing, 'template_for', return_value=None), patch.object(processing.s, 'latest', return_value=[]), patch.object(processing, 'set_status'), patch.object(processing.s, 'execute') as execute, patch.object(processing.s, 'result'), patch.object(processing.s, 'audit'), patch('app.services.legal_research.collect', new_callable=AsyncMock, return_value=None), patch.object(processing.ai.gigachat, 'structured', new_callable=AsyncMock, side_effect=[(first, {}), (second, {})]):
+        with patch.object(processing, 'appeal', return_value=row), patch.object(processing, 'load_context', return_value=[]), patch.object(processing, 'find_templates', new_callable=AsyncMock, return_value=[]), patch.object(processing.s, 'latest', return_value=[]), patch.object(processing, 'set_status'), patch.object(processing.s, 'execute') as execute, patch.object(processing.s, 'result'), patch.object(processing.s, 'audit'), patch('app.services.legal_research.collect', new_callable=AsyncMock, return_value=None), patch.object(processing.ai.gigachat, 'structured', new_callable=AsyncMock, side_effect=[(first, {}), (second, {})]):
             result = await processing.generate_draft('appeal')
             self.assertEqual([v['full_text'] for v in result['variants']], ['First answer', 'Second answer'])
             self.assertEqual(execute.call_count, 1)
@@ -51,7 +51,7 @@ class AlternativesTests(unittest.IsolatedAsyncioTestCase):
         from app.services import processing
         from app.schemas.ai import Draft
         row = dict(raw_payload='{}', title='Topic', text='Appeal', applicant_name=None, received_at=None)
-        with patch.object(processing, 'appeal', return_value=row), patch.object(processing, 'load_context', return_value=[]), patch.object(processing, 'template_for', return_value=None), patch.object(processing.s, 'latest', return_value=[]), patch.object(processing, 'set_status'), patch.object(processing.s, 'execute') as execute, patch('app.services.legal_research.collect', new_callable=AsyncMock, return_value=None), patch.object(processing.ai.gigachat, 'structured', new_callable=AsyncMock, side_effect=[(Draft(header={}, body='First', closing=None), {}), RuntimeError('upstream')]):
+        with patch.object(processing, 'appeal', return_value=row), patch.object(processing, 'load_context', return_value=[]), patch.object(processing, 'find_templates', new_callable=AsyncMock, return_value=[]), patch.object(processing.s, 'latest', return_value=[]), patch.object(processing, 'set_status'), patch.object(processing.s, 'execute') as execute, patch('app.services.legal_research.collect', new_callable=AsyncMock, return_value=None), patch.object(processing.ai.gigachat, 'structured', new_callable=AsyncMock, side_effect=[(Draft(header={}, body='First', closing=None), {}), RuntimeError('upstream')]):
             with self.assertRaises(RuntimeError):
                 await processing.generate_draft('appeal')
             execute.assert_not_called()

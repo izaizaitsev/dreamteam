@@ -50,9 +50,11 @@ class EmbeddingTest(unittest.TestCase):
         key_path = Path("backend/data/test_embedding_api_key").resolve()
         key_path.unlink(missing_ok=True)
         previous = settings.embedding_key_path
+        previous_admin_key = settings.admin_api_key
         object.__setattr__(settings, "embedding_key_path", str(key_path))
+        object.__setattr__(settings, "admin_api_key", "embedding-test-admin")
         try:
-            with TestClient(app) as client:
+            with TestClient(app, headers={"X-API-Key": "embedding-test-admin"}) as client:
                 response = client.put("/api/settings/embedding", json={"api_key": "test-embedding-secret"})
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertNotIn("test-embedding-secret", response.text)
@@ -60,6 +62,7 @@ class EmbeddingTest(unittest.TestCase):
                 self.assertEqual(key_path.read_text(), "test-embedding-secret")
         finally:
             object.__setattr__(settings, "embedding_key_path", previous)
+            object.__setattr__(settings, "admin_api_key", previous_admin_key)
             key_path.unlink(missing_ok=True)
 
 

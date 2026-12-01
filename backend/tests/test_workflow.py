@@ -4,7 +4,7 @@ import json
 import ssl
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 import httpx
 from docx import Document
 
@@ -13,7 +13,7 @@ from app import ai
 from app.main import app
 from app.core.settings import settings
 from app.integrations.credentials import gigachat_key
-from app.services.builtin_templates import AIR_CONDITIONER_CLAIM
+from app.services.template_documents import DOCX_MEDIA_TYPE
 from app.repositories import sqlite as s
 
 
@@ -22,18 +22,24 @@ class WorkflowTest(unittest.TestCase):
         Path("backend/data").mkdir(parents=True, exist_ok=True)
         self.db_path = Path("backend/data/test_workflow.sqlite3").resolve()
         self.db_path.unlink(missing_ok=True)
-        object.__setattr__(settings, "database_path", str(self.db_path))
         self.key_path = Path("backend/data/test_gigachat_auth_key").resolve()
         self.key_path.unlink(missing_ok=True)
         self.original_key_path = settings.gigachat_key_path
         object.__setattr__(settings, "gigachat_key_path", str(self.key_path))
         self.keys = (settings.api_key, settings.admin_api_key, settings.lawyer_api_key,
                      settings.operator_api_key)
-        self.client = TestClient(app)
+        self.original_database_path = settings.database_path
+        self.original_admin_password = settings.admin_password
+        object.__setattr__(settings, "database_path", str(self.db_path))
+        object.__setattr__(settings, "admin_password", "test-password-only")
+        object.__setattr__(settings, "api_key", "workflow-test-key")
+        self.client = TestClient(app, headers={"X-API-Key": "workflow-test-key"})
         self.client.__enter__()
 
     def tearDown(self):
         self.client.__exit__(None, None, None)
+        object.__setattr__(settings, "database_path", self.original_database_path)
+        object.__setattr__(settings, "admin_password", self.original_admin_password)
         for name, value in zip(("api_key", "admin_api_key", "lawyer_api_key", "operator_api_key"), self.keys):
             object.__setattr__(settings, name, value)
         object.__setattr__(settings, "gigachat_key_path", self.original_key_path)
@@ -54,74 +60,82 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("сертификат", response.json()["detail"])
         self.assertEqual(self.client.get(f"/api/appeals/{appeal_id}").json()["status"], "ERROR")
 
-    def test_legal_demo_fills_template(self):
+    def test_word_templates_are_indexed_retrieved_and_sent_in_full(self):
+        from app.services import template_index
+
+        document = Document()
+        document.sections[0].header.paragraphs[0].text = "Шапка образца"
+        document.add_paragraph("Первый абзац")
+        document.add_table(rows=1, cols=1).cell(0, 0).text = "Содержимое таблицы"
+        document.add_paragraph("Последний абзац")
+        buffer = BytesIO()
+        document.save(buffer)
+        content = buffer.getvalue()
+
+        with patch.object(template_index, "embed", new_callable=AsyncMock, return_value=[0.1, 0.2]) as embed, \
+             patch.object(template_index, "upsert_point", new_callable=AsyncMock) as upsert:
+            failed = self.client.post("/api/templates", files={"file": ("bad.docx", b"invalid", DOCX_MEDIA_TYPE)})
+            self.assertEqual(failed.status_code, 400)
+            uploaded = self.client.post("/api/templates", files={"file": ("Образец.docx", content, DOCX_MEDIA_TYPE)})
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        self.assertTrue(uploaded.json()["indexed"])
+        template_id = uploaded.json()["id"]
+        path = f"/api/templates/{template_id}"
+        self.assertEqual(self.client.get(f"{path}/file").content, content)
+        renamed = self.client.put(path, json={"name": "Новый заголовок"})
+        self.assertEqual(renamed.status_code, 200, renamed.text)
+        row = self.client.get("/api/templates").json()[0]
+        body = "Первый абзац\nСодержимое таблицы\nПоследний абзац\nШапка образца"
+        self.assertEqual(row["body"], body)
+        embed.assert_awaited_once_with(body)
+        upsert.assert_awaited_once_with("response_templates", template_id, [0.1, 0.2])
+
         example = json.loads(Path("examples/legal-claim-demo.json").read_text(encoding="utf-8"))
-        self.assertEqual(self.client.post("/api/templates", json=example["template"]).status_code, 200)
+        example["appeal"]["template_code"] = "OLD-CODE"
         self.assertEqual(self.client.post("/api/import/appeals", json=[example["appeal"]]).json()["created"], 1)
         appeal_id = self.client.get("/api/appeals").json()[0]["id"]
-
-        async def fake_embed(text, query=False):
-            return [0.1, 0.2]
-
-        async def fake_retrieve(vector):
-            return []
+        templates = [{"id": template_id, "name": "Новый заголовок", "body": body}]
 
         async def fake_structured(schema, system, payload):
-            if schema is ai.Classification:
-                return ai.Classification(legal_required=True, case_type="disputed",
-                    category=ai.Category(code="PROPERTY_DAMAGE_CLAIM", name="Возмещение ущерба"),
-                    reasoning_summary="Требование о возмещении ущерба",
-                    recommended_template_code="DEMO_DAMAGE_CLAIM_V1",
-                    required_context=[ai.RequiredContext(key="work_history")]), {}
-            return ai.Draft(subject="Ответ", full_text="Текст модели"), {}
+            self.assertEqual(payload["templates"], templates)
+            return ai.Draft(header={}, body="Сформированный ответ", closing=None), {}
 
-        with patch("app.ai.embed", fake_embed), patch("app.ai.retrieve", fake_retrieve), \
-             patch.object(ai.gigachat, "structured", fake_structured):
-            response = self.client.post(f"/api/appeals/{appeal_id}/process")
-        self.assertEqual(response.status_code, 200, response.text)
-        draft = response.json()["draft"]["ai_payload"]
-        self.assertEqual(draft["template_code"], "DEMO_DAMAGE_CLAIM_V1")
-        self.assertIn("Тестовый заявитель", draft["full_text"])
-        self.assertIn("Заявка DEMO-74", draft["full_text"])
-        self.assertNotIn("{{", draft["full_text"])
-        self.assertEqual(response.json()["draft"]["edited_text"], draft["full_text"])
+        with patch.object(template_index, "embed", new_callable=AsyncMock, return_value=[0.1, 0.2]), \
+             patch.object(template_index, "search_points", new_callable=AsyncMock,
+                          return_value=[{"id": template_id}]) as search, \
+             patch.object(ai.gigachat, "structured", side_effect=fake_structured) as model, \
+             patch("app.services.legal_research.collect", new_callable=AsyncMock, return_value=None):
+            draft = self.client.post(f"/api/appeals/{appeal_id}/generate-draft")
+        self.assertEqual(draft.status_code, 200, draft.text)
+        search.assert_awaited_once_with("response_templates", [0.1, 0.2], 3, [template_id])
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual(draft.json()["templates"], templates)
+        self.assertEqual(draft.json()["full_text"], "Сформированный ответ")
 
-    def test_create_draft_from_builtin_air_conditioner_template(self):
-        self.assertEqual(len(s.all_rows("SELECT id FROM templates WHERE code=?",
-            (AIR_CONDITIONER_CLAIM["code"],))), 1)
-        imported = self.client.post("/api/import/appeals", json=[{
-            "external_id": "AC-1", "text": "Кондиционер на фасаде дома",
-            "template_fields": {
-                "outgoing_number": "1", "outgoing_date": "23.10.2026",
-                "recipient_name": "Собственник помещения", "recipient_address": "Адрес получателя",
-                "sender_name": "Управляющая организация", "building_address": "Дом 1",
-                "management_basis": "договор управления", "inspection_details": "акт осмотра",
-                "inspection_act_details": "акт от 23.10.2026", "signatory_name": "Директор",
-                "executor_name": "Исполнитель", "executor_phone": "Контактный телефон",
-            },
-        }])
-        self.assertEqual(imported.json()["created"], 1)
-        appeal_id = self.client.get("/api/appeals").json()[0]["id"]
-        s.result(appeal_id, "classification", {
-            "legal_required": True, "case_type": "disputed",
-            "category": {"code": AIR_CONDITIONER_CLAIM["category_code"], "name": "Кондиционер"},
-            "recommended_template_code": AIR_CONDITIONER_CLAIM["code"],
-            "required_context": [],
-        })
+        with patch.object(template_index, "delete_template_point", new_callable=AsyncMock) as delete:
+            self.assertEqual(self.client.delete(path).status_code, 200)
+        delete.assert_awaited_once_with(template_id)
+        self.assertEqual(self.client.get(f"{path}/file").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/appeals/{appeal_id}/draft").json()["ai_payload"]["templates"], templates)
 
-        async def fake_structured(schema, system, payload):
-            self.assertEqual(payload["template"], AIR_CONDITIONER_CLAIM["body"])
-            return ai.Draft(subject="Претензия", legal_section="Требуется проверка согласований.",
-                            full_text=""), {}
+    def test_template_upload_survives_indexing_failure_and_can_be_retried(self):
+        from app.services import template_index
 
-        with patch.object(ai.gigachat, "structured", fake_structured):
-            response = self.client.post(f"/api/appeals/{appeal_id}/generate-draft")
-        self.assertEqual(response.status_code, 200, response.text)
-        draft = response.json()
-        self.assertIn("Претензия о демонтаже кондиционера", draft["full_text"])
-        self.assertIn("Собственник помещения", draft["full_text"])
-        self.assertNotIn("{{", draft["full_text"])
-        self.assertEqual(draft["template_code"], AIR_CONDITIONER_CLAIM["code"])
+        buffer = BytesIO()
+        document = Document()
+        document.add_paragraph("Полный текст образца")
+        document.save(buffer)
+        with patch.object(template_index, "embed", side_effect=RuntimeError("index offline")):
+            uploaded = self.client.post("/api/templates",
+                files={"file": ("example.docx", buffer.getvalue(), DOCX_MEDIA_TYPE)})
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        self.assertEqual(uploaded.json()["index_error"], "index offline")
+        self.assertFalse(uploaded.json()["indexed"])
+        self.assertEqual(self.client.get("/api/index/status").json()["templates"]["pending"], 1)
+        with patch.object(template_index, "embed", new_callable=AsyncMock, return_value=[0.1]), \
+             patch.object(template_index, "upsert_point", new_callable=AsyncMock):
+            report = self.client.post("/api/index/upsert").json()["templates"]
+        self.assertEqual(report, {"total": 1, "indexed": 1, "errors": []})
 
     def test_import_process_review_and_versions(self):
         rows = [
@@ -141,12 +155,7 @@ class WorkflowTest(unittest.TestCase):
             return []
 
         async def fake_complete(schema, system, payload):
-            if schema is ai.Classification:
-                return ai.Classification(legal_required=True, case_type="typical",
-                    category=ai.Category(code="LEAK", name="Протечка"),
-                    reasoning_summary="Требуется проверка", required_context=[
-                        ai.RequiredContext(key="building_info")]), {"total_tokens": 10}
-            return ai.Draft(subject="Ответ", full_text="Проект ответа",
+            return ai.Draft(header={}, subject="Ответ", body="Проект ответа", closing=None,
                             used_context_keys=["building_info"]), {"total_tokens": 20}
 
         with patch("app.ai.embed", fake_embed), patch("app.ai.retrieve", fake_retrieve), \
@@ -199,7 +208,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("index unavailable", response.json()["index_error"])
         self.assertEqual(self.client.get(f"/api/appeals/{appeal_id}").json()["status"], "RESOLVED")
 
-    def test_resolved_import_and_template_version(self):
+    def test_resolved_import_and_word_attachment(self):
         result = self.client.post("/api/import/resolved-cases", json=[
             {"external_id": "R-1", "appeal_text": "Протечка", "decision_text": "Провели осмотр"},
             {"external_id": "R-2"},
@@ -225,9 +234,6 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("Уважаемый заявитель", s.one(
             "SELECT decision_text FROM cases WHERE external_id=?", ("R-1",))["decision_text"])
         Path(case["decision_file_uri"]).unlink()
-        body = {"code": "LEAK_V1", "name": "Протечка", "body": "Уважаемый заявитель"}
-        self.assertEqual(self.client.post("/api/templates", json=body).json()["version"], 1)
-        self.assertEqual(self.client.post("/api/templates", json=body).json()["version"], 2)
 
     def test_roles_restrict_mutations(self):
         object.__setattr__(settings, "admin_api_key", "admin-test")
@@ -237,12 +243,15 @@ class WorkflowTest(unittest.TestCase):
         lawyer = {"X-API-Key": "lawyer-test"}
         admin = {"X-API-Key": "admin-test"}
         self.assertEqual(self.client.get("/api/appeals", headers=operator).status_code, 200)
-        self.assertEqual(self.client.post("/api/templates", headers=operator,
-            json={"code": "A", "name": "A", "body": "A"}).status_code, 403)
-        self.assertEqual(self.client.post("/api/templates", headers=lawyer,
-            json={"code": "A", "name": "A", "body": "A"}).status_code, 403)
-        self.assertEqual(self.client.post("/api/templates", headers=admin,
-            json={"code": "A", "name": "A", "body": "A"}).status_code, 200)
+        document = Document()
+        document.add_paragraph("Образец")
+        buffer = BytesIO()
+        document.save(buffer)
+        files = {"file": ("example.docx", buffer.getvalue(), DOCX_MEDIA_TYPE)}
+        for headers in (operator, lawyer):
+            self.assertEqual(self.client.post("/api/templates", headers=headers, files=files).status_code, 403)
+        self.assertEqual(self.client.post("/api/templates", headers=admin, files=files,
+                                          data={"index_now": "false"}).status_code, 201)
         self.assertEqual(self.client.get("/api/audit", headers=operator).status_code, 403)
         self.assertEqual(self.client.get("/api/me", headers=lawyer).json()["role"], "LAWYER")
         self.assertEqual(self.client.put("/api/settings/gigachat", headers=operator,
