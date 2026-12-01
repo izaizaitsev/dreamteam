@@ -5,7 +5,8 @@ import { request } from "@/lib/api";
 import type { Role } from "@/lib/types";
 import { Icon } from "./ui";
 import { Appeals } from "./Appeals";
-import { ImportView, TemplatesView, IndexView, AuditView, SettingsView } from "./Workspace";
+import { ImportView, IndexView, AuditView, SettingsView } from "./Workspace";
+import { TemplatesView } from "./Templates";
 
 type View = "appeals" | "import" | "templates" | "index" | "audit" | "settings";
 const navigation: { id: View; title: string; icon: Parameters<typeof Icon>[0]["name"] }[] = [

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { post, put, request } from "@/lib/api";
-import type { AppealRow, AuditRow, TemplateRow } from "@/lib/types";
+import type { AppealRow, AuditRow } from "@/lib/types";
 import { Badge, EmptyState, formatDate, Icon } from "./ui";
 
 type Notice = { onNotice: (text: string, error?: boolean) => void };
@@ -38,9 +38,7 @@ export function ImportView({ onNotice, onOpenAppeal }: Notice & { onOpenAppeal: 
     return request(`/api/cases/decision-file?external_id=${encodeURIComponent(externalId.trim())}`, { method: "POST", body });
   }
   async function loadDemo() {
-    const example = await request<{ template: TemplateRow; appeal: AppealRow }>("/examples/legal-claim-demo.json");
-    const templates = await request<TemplateRow[]>("/api/templates");
-    if (!templates.some(row => row.code === example.template.code && row.active)) await post("/api/templates", example.template);
+    const example = await request<{ appeal: AppealRow }>("/examples/legal-claim-demo.json");
     const imported = await post("/api/import/appeals", [example.appeal]);
     setReport(imported);
     const matches = await request<AppealRow[]>(`/api/appeals?q=${encodeURIComponent(example.appeal.external_id)}`);
@@ -54,37 +52,22 @@ export function ImportView({ onNotice, onOpenAppeal }: Notice & { onOpenAppeal: 
     <div className="import-grid"><section className="panel import-card"><div className="import-number">01</div><span className="import-icon blue"><Icon name="inbox" size={22}/></span><h2>Новые обращения</h2><p>JSON-выгрузка из Bitrix24. После загрузки обращения появятся в очереди.</p><a className="example-link" href="/examples/new-appeals.json" download><Icon name="download" size={16}/>Скачать образец</a><label className="file-drop"><Icon name="upload" size={22}/><strong>{appealFile?.name || "Выберите JSON-файл"}</strong><small>JSON · выгрузка обращений</small><input type="file" accept=".json,application/json" onChange={event => setAppealFile(event.target.files?.[0] || null)}/></label><button className="button button-primary full-width" disabled={busy} onClick={() => void run(() => importJson(appealFile, "appeals"), "Новые обращения загружены")}>Загрузить обращения</button></section>
       <section className="panel import-card"><div className="import-number">02</div><span className="import-icon green"><Icon name="database" size={22}/></span><h2>Решённые обращения</h2><p>История с ответами для семантического поиска и сопоставления кейсов.</p><a className="example-link" href="/examples/resolved-cases.json" download><Icon name="download" size={16}/>Скачать образец</a><label className="file-drop"><Icon name="upload" size={22}/><strong>{caseFile?.name || "Выберите JSON-файл"}</strong><small>JSON · решения и ответы</small><input type="file" accept=".json,application/json" onChange={event => setCaseFile(event.target.files?.[0] || null)}/></label><label className="checkbox-line"><input type="checkbox" checked={indexNow} onChange={event => setIndexNow(event.target.checked)}/>Сразу индексировать</label><button className="button button-primary full-width" disabled={busy} onClick={() => void run(() => importJson(caseFile, `resolved-cases${indexNow ? "?index_now=true" : ""}`), "Решённые обращения загружены")}>Загрузить решения</button></section>
       <section className="panel import-card"><div className="import-number">03</div><span className="import-icon amber"><Icon name="file" size={22}/></span><h2>Word-файл решения</h2><p>Прикрепите утверждённый .docx к ранее загруженному решённому обращению.</p><div className="field-group"><label htmlFor="external-id">Номер обращения</label><input id="external-id" value={externalId} onChange={event => setExternalId(event.target.value)} placeholder="external_id"/></div><label className="file-drop"><Icon name="upload" size={22}/><strong>{decisionFile?.name || "Выберите Word-файл"}</strong><small>DOCX · до 10 МБ</small><input type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={event => setDecisionFile(event.target.files?.[0] || null)}/></label><button className="button button-primary full-width" disabled={busy} onClick={() => void run(uploadWord, "Word-файл решения сохранён")}>Прикрепить документ</button></section></div>
-    <div className="lower-grid"><section className="panel demo-panel"><span className="demo-mark"><Icon name="spark" size={24}/></span><div><div className="section-kicker">БЫСТРЫЙ СТАРТ</div><h2>Пример для юриста</h2><p>Добавьте тестовое обращение о возмещении ущерба с фактами и шаблоном ответа.</p></div><button className="button button-secondary" disabled={busy} onClick={() => void run(loadDemo, "Пример добавлен")}>Добавить пример<Icon name="chevron" size={16}/></button></section><section className="panel report-panel"><div className="section-kicker">РЕЗУЛЬТАТ ОПЕРАЦИИ</div><h2>Отчёт об импорте</h2>{report ? <pre>{JSON.stringify(report, null, 2)}</pre> : <p className="muted">После загрузки здесь появится отчёт.</p>}</section></div>
+    <div className="lower-grid"><section className="panel demo-panel"><span className="demo-mark"><Icon name="spark" size={24}/></span><div><div className="section-kicker">БЫСТРЫЙ СТАРТ</div><h2>Пример для юриста</h2><p>Добавьте тестовое обращение о возмещении ущерба с исходными фактами.</p></div><button className="button button-secondary" disabled={busy} onClick={() => void run(loadDemo, "Пример добавлен")}>Добавить пример<Icon name="chevron" size={16}/></button></section><section className="panel report-panel"><div className="section-kicker">РЕЗУЛЬТАТ ОПЕРАЦИИ</div><h2>Отчёт об импорте</h2>{report ? <pre>{JSON.stringify(report, null, 2)}</pre> : <p className="muted">После загрузки здесь появится отчёт.</p>}</section></div>
   </>;
 }
 
-export function TemplatesView({ onNotice }: Notice) {
-  const [rows, setRows] = useState<TemplateRow[]>([]);
-  const [code, setCode] = useState("");
-  const [name, setName] = useState("");
-  const [category, setCategory] = useState("");
-  const [body, setBody] = useState("");
-  const [busy, setBusy] = useState(false);
-  const load = useCallback(async () => { try { setRows(await request<TemplateRow[]>("/api/templates")); } catch (error) { onNotice((error as Error).message, true); } }, [onNotice]);
-  useEffect(() => { void load(); }, [load]);
-  async function create(event: React.FormEvent) {
-    event.preventDefault(); setBusy(true);
-    try { await post("/api/templates", { code, name, category_code: category || null, body }); setCode(""); setName(""); setCategory(""); setBody(""); await load(); onNotice("Версия шаблона сохранена"); }
-    catch (error) { onNotice((error as Error).message, true); }
-    finally { setBusy(false); }
-  }
-  return <><Heading eyebrow="БИБЛИОТЕКА ОТВЕТОВ" title="Шаблоны" description="Управляйте версиями ответов для разных категорий обращений."/><div className="workspace-grid"><section className="panel form-panel"><div className="section-kicker">НОВАЯ ВЕРСИЯ</div><h2>Создать шаблон</h2><form onSubmit={event => void create(event)} className="form-stack"><div className="field-group"><label htmlFor="template-code">Код шаблона</label><input id="template-code" required value={code} onChange={event => setCode(event.target.value)} placeholder="Например, LEAK_V1"/></div><div className="field-group"><label htmlFor="template-name">Название</label><input id="template-name" required value={name} onChange={event => setName(event.target.value)} placeholder="Краткое название"/></div><div className="field-group"><label htmlFor="template-category">Код категории</label><input id="template-category" value={category} onChange={event => setCategory(event.target.value)} placeholder="Необязательно"/></div><div className="field-group"><label htmlFor="template-body">Текст шаблона</label><textarea id="template-body" required value={body} onChange={event => setBody(event.target.value)} placeholder="Текст с полями {{applicant_name}}…"/></div><button className="button button-primary full-width" disabled={busy}>Сохранить версию</button></form></section><section className="panel library-panel"><div className="panel-heading"><div><div className="section-kicker">БИБЛИОТЕКА</div><h2>Доступные шаблоны</h2></div><span className="count-label">{rows.length}</span></div>{rows.length ? rows.map(row => <div className="template-card" key={row.id}><div><strong>{row.name}</strong><Badge tone={row.active ? "green" : "neutral"}>{row.active ? "Активен" : "Неактивен"}</Badge></div><p>{row.code} · версия {row.version}{row.category_code ? ` · ${row.category_code}` : ""}</p><pre>{row.body}</pre></div>) : <EmptyState icon="layers" title="Шаблонов пока нет" text="Создайте первый шаблон ответа в форме слева."/>}</section></div></>;
-}
+type IndexCounts = { total: number; indexed: number | null; pending: number };
+type IndexStatus = IndexCounts & { templates: IndexCounts };
 
 export function IndexView({ onNotice }: Notice) {
-  const [status, setStatus] = useState<{ total: number; indexed: number; pending: number } | null>(null);
+  const [status, setStatus] = useState<IndexStatus | null>(null);
   const [config, setConfig] = useState<{ embedding_model: string; embedding_configured: boolean; gigachat_model: string; gigachat_configured: boolean } | null>(null);
   const [report, setReport] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const load = useCallback(async () => {
     try {
       const [state, configuration] = await Promise.all([
-        request<{ total: number; indexed: number; pending: number }>("/api/index/status"),
+        request<IndexStatus>("/api/index/status"),
         request<{ embedding_model: string; embedding_configured: boolean; gigachat_model: string; gigachat_configured: boolean }>("/api/config"),
       ]);
       setStatus(state); setConfig(configuration);
@@ -98,14 +81,14 @@ export function IndexView({ onNotice }: Notice) {
     finally { setBusy(false); }
   }
   return <>
-    <Heading eyebrow="ПОИСК И РЕЛЕВАНТНОСТЬ" title="Векторный индекс" description="Контролируйте базу решённых кейсов и подключение embedding API."/>
+    <Heading eyebrow="ПОИСК И РЕЛЕВАНТНОСТЬ" title="Векторный индекс" description="Управляйте поиском по решённым обращениям и шаблонам."/>
     <div className="metric-grid">
       <div className="metric-card"><span className="metric-icon metric-blue"><Icon name="database"/></span><div><span>Всего кейсов</span><strong>{status?.total ?? "—"}</strong><small>решённых обращений</small></div></div>
       <div className="metric-card"><span className="metric-icon metric-green"><Icon name="check"/></span><div><span>Индексировано</span><strong>{status?.indexed ?? "—"}</strong><small>готово к поиску</small></div></div>
       <div className="metric-card"><span className="metric-icon metric-amber"><Icon name="clock"/></span><div><span>Ожидают</span><strong>{status?.pending ?? "—"}</strong><small>переиндексации</small></div></div>
     </div>
     <div className="workspace-grid">
-      <section className="panel form-panel"><div className="section-kicker">УПРАВЛЕНИЕ</div><h2>Индексация</h2><p className="body-copy">Добавьте новые кейсы в Qdrant или пересоздайте индекс при смене embedding-модели.</p><div className="form-stack"><button className="button button-primary full-width" disabled={busy} onClick={() => void update("upsert")}><Icon name="plus"/>Индексировать новые</button><button className="button button-secondary full-width" disabled={busy} onClick={() => void update("rebuild")}><Icon name="refresh"/>Переиндексировать все</button></div><div className="hint-box">Векторизация обращений выполняется через Cloud.ru API.</div></section>
+      <section className="panel form-panel"><div className="section-kicker">УПРАВЛЕНИЕ</div><h2>Индексация</h2>{status && <p>Шаблоны в индексе — {status.templates.indexed} из {status.templates.total}</p>}<p className="body-copy">Добавьте новые кейсы и шаблоны в Qdrant или пересоздайте индекс при смене embedding-модели.</p><div className="form-stack"><button className="button button-primary full-width" disabled={busy} onClick={() => void update("upsert")}><Icon name="plus"/>Индексировать новые</button><button className="button button-secondary full-width" disabled={busy} onClick={() => void update("rebuild")}><Icon name="refresh"/>Переиндексировать все</button></div><div className="hint-box">Векторизация обращений выполняется через Cloud.ru API.</div></section>
       <section className="panel library-panel"><div className="section-kicker">ПОДКЛЮЧЕНИЯ</div><h2>Модели и сервисы</h2><div className="config-row"><span>Embedding</span><strong>{config?.embedding_model || "—"}</strong></div><div className="config-row"><span>Ключ embedding</span><Badge tone={config?.embedding_configured ? "green" : "amber"}>{config?.embedding_configured ? "Задан" : "Не задан"}</Badge></div><div className="config-row"><span>GigaChat</span><strong>{config?.gigachat_model || "—"}</strong></div><div className="config-row"><span>Ключ GigaChat</span><Badge tone={config?.gigachat_configured ? "green" : "amber"}>{config?.gigachat_configured ? "Задан" : "Не задан"}</Badge></div>{report !== null && <><div className="subheading">Отчёт</div><pre className="report-pre">{JSON.stringify(report, null, 2)}</pre></>}</section>
     </div>
   </>;

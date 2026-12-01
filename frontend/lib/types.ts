@@ -33,6 +33,7 @@ export type DraftPayload = {
   full_text: string;
   missing_information: string[];
   warnings: string[];
+  templates?: { id: string; name: string; body: string }[];
   template_code?: string;
   template_version?: number;
 };
@@ -64,12 +65,10 @@ export type AppealDetail = AppealRow & {
 
 export type TemplateRow = {
   id: string;
-  code: string;
   name: string;
-  category_code?: string | null;
+  filename: string;
   body: string;
-  version: number;
-  active: boolean;
+  indexed: boolean;
 };
 
 export type AuditRow = {
