@@ -2,12 +2,12 @@
 from __future__ import annotations
 import json
 import logging
-import re
 from datetime import datetime
 from .. import ai
 from ..repositories import sqlite as s
 from ..core.settings import settings
 from .draft_prompt import DRAFT_PROMPT, PROMPT_VERSION
+from .template_index import find_templates
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -35,43 +35,6 @@ def similar_with_dates(cases: list[dict]) -> list[dict]:
     return result
 
 TOOL_KEYS = {"work_history", "dispatch_requests", "previous_appeals", "building_info"}
-TEMPLATE_FIELD = re.compile(r"\{\{\s*([a-z_]+)\s*\}\}")
-
-
-def render_template(body: str, row: dict, draft: dict) -> tuple[str, list[str], list[str]]:
-    raw = json.loads(row["raw_payload"])
-    context = raw.get("context") if isinstance(raw.get("context"), dict) else {}
-    template_fields = raw.get("template_fields") if isinstance(raw.get("template_fields"), dict) else {}
-    values = {
-        "title": row["title"], "applicant_name": row["applicant_name"],
-        "building_id": row["building_id"], "apartment_id": row["apartment_id"],
-        "received_at": row["received_at"], "appeal_text": row["text"],
-        "body": draft.get("body"), "closing": draft.get("closing"),
-        **{key: context.get(key) for key in TOOL_KEYS},
-        **{key: draft.get(key) for key in (
-            "subject", "issue_summary", "factual_section", "work_section",
-            "legal_section", "closing_section")},
-    }
-    values.update({key: value for key, value in template_fields.items()
-                   if key not in values and isinstance(value, (str, int, float))})
-    for key, value in draft.get("header", {}).items():
-        if not values.get(key):
-            values[key] = value
-    missing = []
-    used_context = []
-
-    def replace(match: re.Match) -> str:
-        key = match.group(1)
-        value = values.get(key)
-        if value is None or value == "":
-            if key not in missing:
-                missing.append(key)
-            return "________"
-        if key in TOOL_KEYS and key not in used_context:
-            used_context.append(key)
-        return str(value) if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-
-    return TEMPLATE_FIELD.sub(replace, body), missing, used_context
 
 
 def appeal(appeal_id: str) -> dict:
@@ -107,17 +70,6 @@ async def search(appeal_id: str) -> list[dict]:
     return ranked
 
 
-def template_for(row: dict) -> dict | None:
-    # Template selection is explicit import metadata, never an AI classification.
-    raw = json.loads(row["raw_payload"])
-    code = raw.get("template_code")
-    if not isinstance(code, str) or not code.strip():
-        return None
-    template = s.one("SELECT * FROM templates WHERE code=? AND active=1 ORDER BY version DESC LIMIT 1", (code,))
-    if not template:
-        raise ValueError("Указанный template_code не найден среди активных шаблонов")
-    return template
-
 def load_context(appeal_id: str) -> list[dict]:
     row = appeal(appeal_id)
     set_status(appeal_id, "CONTEXT_LOADING")
@@ -136,18 +88,22 @@ def load_context(appeal_id: str) -> list[dict]:
     return context
 
 
+def assemble_draft(data: dict) -> str:
+    header = "\n".join(value for value in data["header"].values() if value)
+    return "\n\n".join(part.strip() for part in (
+        header, data["subject"], data["body"], data["closing"] or "") if part.strip())
+
+
 async def generate_draft(appeal_id: str) -> dict:
     row = appeal(appeal_id)
     context = load_context(appeal_id)
-    template = template_for(row)
     similar = s.latest(appeal_id, "similar_cases") or []
     # Only completed responses are useful as examples; preserve retrieval order.
     examples = [case for case in similar if (case.get("decision_text") or "").strip()][:3]
     raw = json.loads(row["raw_payload"])
+    # Older imports may still carry known letterhead values under this key.
     source_fields = raw.get("template_fields") if isinstance(raw.get("template_fields"), dict) else {}
-    section_keys = {"subject", "issue_summary", "factual_section", "work_section",
-                    "legal_section", "closing_section", "body", "closing", "full_text"}
-    header_keys = sorted(set(TEMPLATE_FIELD.findall(template["body"])) - section_keys - TOOL_KEYS - {"appeal_text"}) if template else [
+    header_keys = [
         "recipient_name", "recipient_address", "outgoing_number", "outgoing_date", "sender_name", "signatory_name"]
     known_values = {**source_fields, **{key: row.get(key) for key in (
         "title", "applicant_name", "building_id", "apartment_id", "received_at") if row.get(key)}}
@@ -159,12 +115,12 @@ async def generate_draft(appeal_id: str) -> dict:
     response_schema = ai.Draft.model_json_schema()
     response_schema["properties"]["header"] = header_schema
     set_status(appeal_id, "DRAFTING")
+    templates = [{**item, "body": ai.llm_text(item["body"])}
+                 for item in await find_templates(row["text"])]
     payload = {"appeal": {"text": ai.llm_text(row["text"]), "title": row["title"],
                           "applicant_name": ai.llm_text(row["applicant_name"] or ""),
                           "received_at": row["received_at"]},
-               "legal_required": True, "template": template["body"] if template else None,
-               "template_id": template["code"] if template else None,
-               "template_fields": sorted(set(TEMPLATE_FIELD.findall(template["body"]))) if template else [],
+               "legal_required": True, "templates": templates,
                "header_schema": header_schema, "header_values": header_values,
                "response_schema": response_schema,
                "drafting_task": raw.get("drafting_task") or "Подготовь ответ по существу обращения и уместное правовое обоснование.",
@@ -183,27 +139,12 @@ async def generate_draft(appeal_id: str) -> dict:
     data = parsed.model_dump()
     data["closing_section"] = data["closing_section"] or data["closing"] or ""
     # The model returns structure; the application controls document assembly.
-    header_text = "\n".join(value for value in data["header"].values() if value)
-    data["full_text"] = "\n\n".join(part.strip() for part in (
-        header_text, data["subject"], data["body"], data["closing"] or "") if part.strip())
+    data["full_text"] = assemble_draft(data)
+    data["templates"] = templates
     allowed_cases = {c["id"] for c in examples}
     data["used_case_ids"] = [x for x in data["used_case_ids"] if x in allowed_cases]
     allowed_context = {c["key"] for c in context if c["status"] == "available"}
     data["used_context_keys"] = [x for x in data["used_context_keys"] if x in allowed_context]
-    if template:
-        data["full_text"], missing_fields, used_context = render_template(template["body"], row, data)
-        data["template_code"] = template["code"]
-        data["template_version"] = template["version"]
-        for key in missing_fields:
-            if key not in data["missing_information"]:
-                data["missing_information"].append(key)
-        for key in used_context:
-            if key not in data["used_context_keys"]:
-                data["used_context_keys"].append(key)
-    else:
-        if not data["full_text"].strip():
-            raise ValueError("GigaChat не вернул текст черновика")
-        data["warnings"].append("Шаблон не найден; проверьте оформление")
     for item in context:
         if item["status"] != "available" and item["key"] not in data["missing_information"]:
             data["missing_information"].append(item["key"])
@@ -215,12 +156,7 @@ async def generate_draft(appeal_id: str) -> dict:
         "first_variant": data["full_text"]}
     alternate, alternate_usage = await ai.gigachat.structured(ai.Draft, DRAFT_PROMPT, alternate_payload)
     other = alternate.model_dump()
-    if template:
-        other_text, _, _ = render_template(template["body"], row, other)
-    else:
-        other_text = "\n\n".join(part.strip() for part in (
-            "\n".join(value for value in other["header"].values() if value),
-            other["subject"], other["body"], other["closing"] or "") if part.strip())
+    other_text = assemble_draft(other)
     from .garant_provenance import validate_references
     data["garant_references"] = validate_references(data["full_text"], data["garant_references"], legal_report)
     other_references = validate_references(other_text, other["garant_references"], legal_report)
@@ -233,7 +169,7 @@ async def generate_draft(appeal_id: str) -> dict:
                "PENDING", None, None, s.now()))
     s.result(appeal_id, "draft", {"draft_id": draft_id, **data}, ai.gigachat.model, PROMPT_VERSION)
     s.audit(appeal_id, "draft_generated", details={"draft_id": draft_id,
-            "model": ai.gigachat.model, "usage": usage, "template_id": template["id"] if template else None})
+            "model": ai.gigachat.model, "usage": usage, "template_ids": [item["id"] for item in templates]})
     set_status(appeal_id, "READY_FOR_REVIEW")
     return {"draft_id": draft_id, **data}
 

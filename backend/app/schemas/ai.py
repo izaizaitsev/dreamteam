@@ -14,7 +14,7 @@ class Draft(BaseModel):
     work_section: str = ""
     legal_section: str = ""
     closing_section: str = ""
-    # A stored template assembles the final text from the section fields.
+    # The application assembles the final text from header, subject, body and closing.
     full_text: str = ""
     used_case_ids: list[str] = []
     used_context_keys: list[str] = []
