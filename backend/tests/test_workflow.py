@@ -65,6 +65,7 @@ class WorkflowTest(unittest.TestCase):
 
         document = Document()
         document.sections[0].header.paragraphs[0].text = "Шапка образца"
+        document.add_paragraph("Заголовок Word", style="Title")
         document.add_paragraph("Первый абзац")
         document.add_table(rows=1, cols=1).cell(0, 0).text = "Содержимое таблицы"
         document.add_paragraph("Последний абзац")
@@ -79,16 +80,23 @@ class WorkflowTest(unittest.TestCase):
             uploaded = self.client.post("/api/templates", files={"file": ("Образец.docx", content, DOCX_MEDIA_TYPE)})
         self.assertEqual(uploaded.status_code, 201, uploaded.text)
         self.assertTrue(uploaded.json()["indexed"])
+        self.assertEqual(uploaded.json()["name"], "Заголовок Word")
         template_id = uploaded.json()["id"]
         path = f"/api/templates/{template_id}"
         self.assertEqual(self.client.get(f"{path}/file").content, content)
         renamed = self.client.put(path, json={"name": "Новый заголовок"})
         self.assertEqual(renamed.status_code, 200, renamed.text)
         row = self.client.get("/api/templates").json()[0]
-        body = "Первый абзац\nСодержимое таблицы\nПоследний абзац\nШапка образца"
+        body = "Заголовок Word\nПервый абзац\nСодержимое таблицы\nПоследний абзац\nШапка образца"
         self.assertEqual(row["body"], body)
-        embed.assert_awaited_once_with(body)
+        self.assertFalse(row["indexed"])
+        self.assertEqual(self.client.get("/api/index/status").json()["templates"]["pending"], 1)
+        embed.assert_awaited_once_with(f"Заголовок Word\n\n{body}")
         upsert.assert_awaited_once_with("response_templates", template_id, [0.1, 0.2])
+        with patch.object(template_index, "embed", new_callable=AsyncMock, return_value=[0.1, 0.2]) as embed, \
+             patch.object(template_index, "upsert_point", new_callable=AsyncMock):
+            self.assertTrue(self.client.post(f"{path}/index").json()["indexed"])
+        embed.assert_awaited_once_with(f"Новый заголовок\n\n{body}")
 
         example = json.loads(Path("examples/legal-claim-demo.json").read_text(encoding="utf-8"))
         example["appeal"]["template_code"] = "OLD-CODE"
@@ -129,6 +137,7 @@ class WorkflowTest(unittest.TestCase):
             uploaded = self.client.post("/api/templates",
                 files={"file": ("example.docx", buffer.getvalue(), DOCX_MEDIA_TYPE)})
         self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        self.assertEqual(uploaded.json()["name"], "example")
         self.assertEqual(uploaded.json()["index_error"], "index offline")
         self.assertFalse(uploaded.json()["indexed"])
         self.assertEqual(self.client.get("/api/index/status").json()["templates"]["pending"], 1)
@@ -136,6 +145,35 @@ class WorkflowTest(unittest.TestCase):
              patch.object(template_index, "upsert_point", new_callable=AsyncMock):
             report = self.client.post("/api/index/upsert").json()["templates"]
         self.assertEqual(report, {"total": 1, "indexed": 1, "errors": []})
+
+    def test_word_template_pages_and_upload_without_indexing(self):
+        from app.services import template_index
+
+        buffer = BytesIO()
+        document = Document()
+        document.add_paragraph("Текст образца")
+        document.save(buffer)
+        ids = []
+        with patch.object(template_index, "embed", new_callable=AsyncMock) as embed:
+            for index in range(6):
+                uploaded = self.client.post("/api/templates", data={"index_now": "false"},
+                    files={"file": (f"example-{index}.docx", buffer.getvalue(), DOCX_MEDIA_TYPE)})
+                self.assertEqual(uploaded.status_code, 201, uploaded.text)
+                self.assertFalse(uploaded.json()["indexed"])
+                self.assertIsNone(uploaded.json()["index_error"])
+                ids.append(uploaded.json()["id"])
+            embed.assert_not_awaited()
+
+        first = self.client.get("/api/templates?page=1").json()
+        second = self.client.get("/api/templates?page=2").json()
+        self.assertEqual((first["total"], first["pages"], first["page"]), (6, 2, 1))
+        self.assertEqual([item["id"] for item in first["items"]], list(reversed(ids[1:])))
+        self.assertEqual([item["id"] for item in second["items"]], ids[:1])
+
+        with patch.object(template_index, "delete_template_point", new_callable=AsyncMock):
+            self.assertEqual(self.client.delete(f"/api/templates/{ids[0]}").status_code, 200)
+        reloaded = self.client.get("/api/templates?page=2").json()
+        self.assertEqual((reloaded["total"], reloaded["pages"], reloaded["page"]), (5, 1, 1))
 
     def test_import_process_review_and_versions(self):
         rows = [

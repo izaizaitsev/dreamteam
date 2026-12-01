@@ -9,7 +9,7 @@ from ..integrations.vector_store import (
 from ..repositories import sqlite as s
 
 _index_lock = asyncio.Lock()
-CURRENT_INDEX = "indexed_at IS NOT NULL AND embedding_model=?"
+CURRENT_INDEX = "indexed_at IS NOT NULL AND embedding_model=? AND indexed_name=name"
 
 
 async def index_template(template_id: str):
@@ -18,13 +18,13 @@ async def index_template(template_id: str):
 
 
 async def _index_template(template_id: str):
-    template = s.one("SELECT body FROM response_templates WHERE id=?", (template_id,))
+    template = s.one("SELECT name,body FROM response_templates WHERE id=?", (template_id,))
     if not template:
         raise ValueError("Шаблон не найден")
-    vector = await embed(template["body"])
+    vector = await embed(f"{template['name']}\n\n{template['body']}")
     await upsert_point(TEMPLATE_COLLECTION, template_id, vector)
-    s.execute("UPDATE response_templates SET indexed_at=?,embedding_model=? WHERE id=?",
-              (s.now(), settings.embedding_model, template_id))
+    s.execute("UPDATE response_templates SET indexed_at=?,embedding_model=?,indexed_name=? WHERE id=?",
+              (s.now(), settings.embedding_model, template["name"], template_id))
 
 
 async def index_templates(*, rebuild: bool = False) -> dict:
@@ -33,7 +33,7 @@ async def index_templates(*, rebuild: bool = False) -> dict:
             s.execute("UPDATE response_templates SET indexed_at=NULL")
             await delete_collection(TEMPLATE_COLLECTION)
         rows = s.all_rows(
-            "SELECT id FROM response_templates WHERE indexed_at IS NULL OR embedding_model IS NULL OR embedding_model!=?",
+            f"SELECT id FROM response_templates WHERE NOT COALESCE({CURRENT_INDEX}, 0) ORDER BY created_at,id",
             (settings.embedding_model,))
         report = {"total": len(rows), "indexed": 0, "errors": []}
         for row in rows:

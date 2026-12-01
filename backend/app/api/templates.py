@@ -1,7 +1,7 @@
 """Word response example library."""
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import BaseModel
@@ -9,10 +9,11 @@ from pydantic import BaseModel
 from ..core.settings import settings
 from ..repositories import sqlite as s
 from ..services import template_index
-from ..services.template_documents import DOCX_MEDIA_TYPE, MAX_DOCUMENT_BYTES, extract_text
+from ..services.template_documents import DOCX_MEDIA_TYPE, MAX_DOCUMENT_BYTES, read_template
 from .dependencies import admin, ai_failure, auth
 
 router = APIRouter()
+TEMPLATES_PER_PAGE = 5
 
 
 class TemplateName(BaseModel):
@@ -27,13 +28,23 @@ def validate_name(name: str) -> str:
 
 
 @router.get("/api/templates", dependencies=[Depends(auth)])
-def templates():
-    rows = s.all_rows(
-        f"""SELECT id,name,filename,body,created_at,
-                   COALESCE({template_index.CURRENT_INDEX}, 0) AS indexed
-            FROM response_templates ORDER BY created_at DESC,id""",
-        (settings.embedding_model,))
-    return [{**row, "indexed": bool(row["indexed"])} for row in rows]
+def templates(page: int | None = Query(default=None, ge=1)):
+    query = f"""SELECT id,name,filename,body,created_at,
+                       COALESCE({template_index.CURRENT_INDEX}, 0) AS indexed
+                FROM response_templates ORDER BY created_at DESC,id"""
+    params: tuple[str | int, ...] = (settings.embedding_model,)
+    with s.db() as conn:
+        if page is not None:
+            conn.execute("BEGIN")
+            total = conn.execute("SELECT COUNT(*) FROM response_templates").fetchone()[0]
+            pages = max(1, (total + TEMPLATES_PER_PAGE - 1) // TEMPLATES_PER_PAGE)
+            page = min(page, pages)
+            query += " LIMIT ? OFFSET ?"
+            params += (TEMPLATES_PER_PAGE, (page - 1) * TEMPLATES_PER_PAGE)
+        items = [{**row, "indexed": bool(row["indexed"])} for row in conn.execute(query, params)]
+    if page is None:
+        return items
+    return {"items": items, "total": total, "page": page, "pages": pages}
 
 
 @router.post("/api/templates", status_code=201, dependencies=[Depends(admin)])
@@ -42,16 +53,16 @@ async def upload_template(file: UploadFile = File(...), name: str | None = Form(
     filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
     if not filename.lower().endswith(".docx"):
         raise HTTPException(400, "Нужен файл .docx")
-    name = validate_name(filename[:-5] if name is None else name)
     content = await file.read(MAX_DOCUMENT_BYTES + 1)
     if len(content) > MAX_DOCUMENT_BYTES:
         raise HTTPException(413, "Файл больше 10 МБ")
     try:
-        body = await run_in_threadpool(extract_text, content)
+        title, body = await run_in_threadpool(read_template, content)
     except Exception as exc:
         raise HTTPException(400, "Не удалось прочитать Word-файл") from exc
     if not body:
         raise HTTPException(400, "В Word-файле нет текста")
+    name = validate_name(name if name is not None else (title or filename[:-5])[:255])
 
     template_id = s.uid()
     s.execute("INSERT INTO response_templates (id,name,filename,body,document,created_at) VALUES (?,?,?,?,?,?)",
@@ -65,7 +76,7 @@ async def upload_template(file: UploadFile = File(...), name: str | None = Form(
             indexed = True
         except Exception as exc:
             index_error = str(exc)
-    return {"id": template_id, "indexed": indexed, "index_error": index_error}
+    return {"id": template_id, "name": name, "indexed": indexed, "index_error": index_error}
 
 
 @router.put("/api/templates/{template_id}", dependencies=[Depends(admin)])

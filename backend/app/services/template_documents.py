@@ -15,13 +15,20 @@ SEPARATORS = {qn("w:tab"): "\t", qn("w:br"): "\n", qn("w:cr"): "\n"}
 STORY_TYPES = {"header", "footer", "footnotes", "endnotes"}
 
 
-def extract_text(content: bytes) -> str:
+def read_template(content: bytes) -> tuple[str, str]:
     stream = BytesIO(content)
     with ZipFile(stream) as archive:
         if sum(part.file_size for part in archive.infolist()) > 10 * MAX_DOCUMENT_BYTES:
             raise ValueError("Word-документ слишком велик после распаковки")
     stream.seek(0)
     document = Document(stream)
+    title = ""
+    for style_name in ("Title", "Heading 1"):
+        title = next((p.text.strip() for p in document.paragraphs
+                      if p.style.name == style_name and p.text.strip()), "")
+        if title:
+            break
+    title = title or document.core_properties.title.strip()
     stories = [document.element.body]
     parser = etree.XMLParser(resolve_entities=False, no_network=True)
     for part in document.part.related_parts.values():
@@ -38,4 +45,4 @@ def extract_text(content: bytes) -> str:
                 if next(element.iterancestors(PARAGRAPH), None) is paragraph:
                     pieces.append((element.text or "") if element.tag == TEXT else SEPARATORS[element.tag])
             paragraphs.append("".join(pieces))
-    return "\n".join(paragraphs).strip()
+    return title, "\n".join(paragraphs).strip()

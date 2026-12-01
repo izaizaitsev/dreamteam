@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS cases (
 CREATE TABLE IF NOT EXISTS response_templates (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, filename TEXT NOT NULL,
  body TEXT NOT NULL, document BLOB NOT NULL,
- indexed_at TEXT, embedding_model TEXT, created_at TEXT NOT NULL
+ indexed_at TEXT, embedding_model TEXT, created_at TEXT NOT NULL, indexed_name TEXT
 );
 CREATE TABLE IF NOT EXISTS results (
  id TEXT PRIMARY KEY, appeal_id TEXT NOT NULL, kind TEXT NOT NULL,
@@ -89,6 +89,9 @@ def init_db():
         columns = {row[1] for row in conn.execute("PRAGMA table_info(drafts)")}
         if "document_uri" not in columns:
             conn.execute("ALTER TABLE drafts ADD COLUMN document_uri TEXT")
+        template_columns = {row[1] for row in conn.execute("PRAGMA table_info(response_templates)")}
+        if "indexed_name" not in template_columns:
+            conn.execute("ALTER TABLE response_templates ADD COLUMN indexed_name TEXT")
 
 
 def one(query: str, params: tuple = ()) -> dict | None:
