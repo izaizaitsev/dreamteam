@@ -4,6 +4,7 @@ from ..core.settings import settings
 from .embedding import embed
 
 COLLECTION = "resolved_appeals"
+TEMPLATE_COLLECTION = "response_templates"
 
 
 def qheaders() -> dict:
@@ -11,9 +12,9 @@ def qheaders() -> dict:
 
 
 
-async def ensure_collection(size: int):
+async def ensure_collection(size: int, collection: str = COLLECTION):
     async with httpx.AsyncClient(timeout=30, headers=qheaders()) as client:
-        url = f"{settings.qdrant_url.rstrip('/')}/collections/{COLLECTION}"
+        url = f"{settings.qdrant_url.rstrip('/')}/collections/{collection}"
         response = await client.get(url)
         if response.status_code == 404:
             response = await client.put(url, json={"vectors": {"size": size, "distance": "Cosine"}})
@@ -26,9 +27,9 @@ async def ensure_collection(size: int):
 
 
 
-async def delete_collection():
+async def delete_collection(collection: str = COLLECTION):
     async with httpx.AsyncClient(timeout=30, headers=qheaders()) as client:
-        response = await client.delete(f"{settings.qdrant_url.rstrip('/')}/collections/{COLLECTION}")
+        response = await client.delete(f"{settings.qdrant_url.rstrip('/')}/collections/{collection}")
         if response.status_code != 404:
             response.raise_for_status()
 
@@ -36,21 +37,41 @@ async def delete_collection():
 
 async def upsert_case(case: dict):
     vector = await embed(case["appeal_text"])
-    await ensure_collection(len(vector))
+    await upsert_point(COLLECTION, case["id"], vector, {"external_id": case["external_id"]})
+
+
+async def upsert_point(collection: str, point_id: str, vector: list[float], payload: dict | None = None):
+    await ensure_collection(len(vector), collection)
     async with httpx.AsyncClient(timeout=60, headers=qheaders()) as client:
         response = await client.put(
-            f"{settings.qdrant_url.rstrip('/')}/collections/{COLLECTION}/points?wait=true",
-            json={"points": [{"id": case["id"], "vector": vector,
-                              "payload": {"external_id": case["external_id"]}}]})
+            f"{settings.qdrant_url.rstrip('/')}/collections/{collection}/points?wait=true",
+            json={"points": [{"id": point_id, "vector": vector, "payload": payload or {}}]})
         response.raise_for_status()
 
 
 
-async def retrieve(vector: list[float]) -> list[dict]:
+async def delete_template_point(template_id: str):
     async with httpx.AsyncClient(timeout=30, headers=qheaders()) as client:
         response = await client.post(
-            f"{settings.qdrant_url.rstrip('/')}/collections/{COLLECTION}/points/search",
-            json={"vector": vector, "limit": settings.retrieval_top_k})
+            f"{settings.qdrant_url.rstrip('/')}/collections/{TEMPLATE_COLLECTION}/points/delete?wait=true",
+            json={"points": [template_id]})
+        if response.status_code != 404:
+            response.raise_for_status()
+
+
+async def retrieve(vector: list[float]) -> list[dict]:
+    return await search_points(COLLECTION, vector, settings.retrieval_top_k)
+
+
+async def search_points(collection: str, vector: list[float], limit: int,
+                        point_ids: list[str] | None = None) -> list[dict]:
+    query = {"vector": vector, "limit": limit}
+    if point_ids is not None:
+        query["filter"] = {"must": [{"has_id": point_ids}]}
+    async with httpx.AsyncClient(timeout=30, headers=qheaders()) as client:
+        response = await client.post(
+            f"{settings.qdrant_url.rstrip('/')}/collections/{collection}/points/search",
+            json=query)
         if response.status_code == 404:
             return []
         response.raise_for_status()

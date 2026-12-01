@@ -9,16 +9,17 @@ from .credentials import embedding_key
 logger = logging.getLogger("uvicorn.error")
 
 
-async def embed(text: str, query: bool = False) -> list[float]:
+async def embed(text: str, query: bool = False, *, instruction: str | None = None) -> list[float]:
     key = embedding_key()
     if not key:
         logger.warning("Embedding unavailable: model=%s reason=missing_credentials", settings.embedding_model)
         raise ValueError("Добавьте API-ключ embedding в разделе «Настройки»")
     if query:
-        text = "Instruct: Given a Russian resident appeal, retrieve similar resolved appeals\nQuery: " + text
+        instruction = instruction or "Given a Russian resident appeal, retrieve similar resolved appeals"
+        text = f"Instruct: {instruction}\nQuery: {text}"
     started = time.perf_counter()
     request_id = uuid.uuid4().hex[:12]
-    purpose = "query" if query else "case"
+    purpose = "query" if query else "document"
     logger.info("Embedding request: request_id=%s model=%s purpose=%s", request_id, settings.embedding_model, purpose)
     try:
         async with httpx.AsyncClient(timeout=60) as client:
