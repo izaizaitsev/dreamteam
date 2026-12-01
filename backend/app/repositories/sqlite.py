@@ -33,11 +33,10 @@ CREATE TABLE IF NOT EXISTS cases (
  building_id TEXT, metadata TEXT NOT NULL, indexed_at TEXT, embedding_model TEXT,
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS templates (
- id TEXT PRIMARY KEY, code TEXT NOT NULL, name TEXT NOT NULL, category_code TEXT,
- body TEXT NOT NULL, required_context TEXT NOT NULL DEFAULT '[]',
- active INTEGER NOT NULL DEFAULT 1, version INTEGER NOT NULL DEFAULT 1,
- created_at TEXT NOT NULL, UNIQUE(code,version)
+CREATE TABLE IF NOT EXISTS response_templates (
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, filename TEXT NOT NULL,
+ body TEXT NOT NULL, document BLOB NOT NULL,
+ indexed_at TEXT, embedding_model TEXT, created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS results (
  id TEXT PRIMARY KEY, appeal_id TEXT NOT NULL, kind TEXT NOT NULL,

@@ -3,8 +3,9 @@ from fastapi import APIRouter, Depends
 from .. import ai
 from ..repositories import sqlite as s
 from ..services.indexing import index_case
+from ..services import template_index
 from ..core.settings import settings
-from .dependencies import auth, admin
+from .dependencies import auth, admin, ai_failure
 
 router = APIRouter()
 
@@ -13,12 +14,17 @@ router = APIRouter()
 def index_status():
     result = s.one("SELECT COUNT(*) AS total, SUM(CASE WHEN indexed_at IS NOT NULL AND embedding_model=? THEN 1 ELSE 0 END) AS indexed FROM cases", (settings.embedding_model,))
     result["pending"] = result["total"] - (result["indexed"] or 0)
+    templates = s.one(
+        f"""SELECT COUNT(*) AS total,
+                   COUNT(CASE WHEN {template_index.CURRENT_INDEX} THEN 1 END) AS indexed
+            FROM response_templates""", (settings.embedding_model,))
+    templates["pending"] = templates["total"] - templates["indexed"]
+    result["templates"] = templates
     return result
 
 
 
-@router.post("/api/index/upsert", dependencies=[Depends(admin)])
-async def index_upsert():
+async def index_pending_cases():
     cases = s.all_rows("SELECT id FROM cases WHERE indexed_at IS NULL OR embedding_model IS NULL OR embedding_model!=?", (settings.embedding_model,))
     report = {"total": len(cases), "indexed": 0, "errors": []}
     for case in cases:
@@ -30,9 +36,21 @@ async def index_upsert():
     return report
 
 
+@router.post("/api/index/upsert", dependencies=[Depends(admin)])
+async def index_upsert():
+    report = await index_pending_cases()
+    report["templates"] = await template_index.index_templates()
+    return report
+
+
 
 @router.post("/api/index/rebuild", dependencies=[Depends(admin)])
 async def index_rebuild():
-    await ai.delete_collection()
-    s.execute("UPDATE cases SET indexed_at=NULL")
-    return await index_upsert()
+    try:
+        await ai.delete_collection()
+        s.execute("UPDATE cases SET indexed_at=NULL")
+        report = await index_pending_cases()
+        report["templates"] = await template_index.index_templates(rebuild=True)
+        return report
+    except Exception as exc:
+        ai_failure(exc)

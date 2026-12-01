@@ -1,43 +1,112 @@
-"""Templates API routes."""
-import json
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+"""Word response example library."""
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response
+from pydantic import BaseModel
+
+from ..core.settings import settings
 from ..repositories import sqlite as s
-from .dependencies import auth, admin
+from ..services import template_index
+from ..services.template_documents import DOCX_MEDIA_TYPE, MAX_DOCUMENT_BYTES, extract_text
+from .dependencies import admin, ai_failure, auth
 
 router = APIRouter()
 
 
-class TemplateInput(BaseModel):
-    code: str = Field(min_length=1)
-    name: str = Field(min_length=1)
-    category_code: str | None = None
-    body: str = Field(min_length=1)
-    required_context: list[dict] = []
-    active: bool = True
+class TemplateName(BaseModel):
+    name: str
 
+
+def validate_name(name: str) -> str:
+    name = name.strip()
+    if not 1 <= len(name) <= 255:
+        raise HTTPException(400, "Название должно содержать от 1 до 255 символов")
+    return name
 
 
 @router.get("/api/templates", dependencies=[Depends(auth)])
 def templates():
-    return s.all_rows("SELECT * FROM templates ORDER BY code,version DESC")
+    rows = s.all_rows(
+        f"""SELECT id,name,filename,body,created_at,
+                   COALESCE({template_index.CURRENT_INDEX}, 0) AS indexed
+            FROM response_templates ORDER BY created_at DESC,id""",
+        (settings.embedding_model,))
+    return [{**row, "indexed": bool(row["indexed"])} for row in rows]
 
 
+@router.post("/api/templates", status_code=201, dependencies=[Depends(admin)])
+async def upload_template(file: UploadFile = File(...), name: str | None = Form(None),
+                          index_now: bool = Form(True)):
+    filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    if not filename.lower().endswith(".docx"):
+        raise HTTPException(400, "Нужен файл .docx")
+    name = validate_name(filename[:-5] if name is None else name)
+    content = await file.read(MAX_DOCUMENT_BYTES + 1)
+    if len(content) > MAX_DOCUMENT_BYTES:
+        raise HTTPException(413, "Файл больше 10 МБ")
+    try:
+        body = await run_in_threadpool(extract_text, content)
+    except Exception as exc:
+        raise HTTPException(400, "Не удалось прочитать Word-файл") from exc
+    if not body:
+        raise HTTPException(400, "В Word-файле нет текста")
 
-@router.post("/api/templates", dependencies=[Depends(admin)])
-def create_template(body: TemplateInput):
-    version = s.one("SELECT MAX(version) AS n FROM templates WHERE code=?", (body.code,))["n"] or 0
     template_id = s.uid()
-    s.execute("INSERT INTO templates VALUES (?,?,?,?,?,?,?,?,?)",
-        (template_id, body.code, body.name, body.category_code, body.body,
-         json.dumps(body.required_context, ensure_ascii=False), int(body.active), version + 1, s.now()))
-    s.audit(None, "template_created", details={"template_id": template_id, "code": body.code})
-    return {"id": template_id, "version": version + 1}
-
+    s.execute("INSERT INTO response_templates (id,name,filename,body,document,created_at) VALUES (?,?,?,?,?,?)",
+              (template_id, name, filename, body, content, s.now()))
+    s.audit(None, "template_uploaded", details={"template_id": template_id})
+    indexed = False
+    index_error = None
+    if index_now:
+        try:
+            await template_index.index_template(template_id)
+            indexed = True
+        except Exception as exc:
+            index_error = str(exc)
+    return {"id": template_id, "indexed": indexed, "index_error": index_error}
 
 
 @router.put("/api/templates/{template_id}", dependencies=[Depends(admin)])
-def update_template(template_id: str, body: TemplateInput):
-    if not s.one("SELECT id FROM templates WHERE id=?", (template_id,)):
+def rename_template(template_id: str, body: TemplateName):
+    name = validate_name(body.name)
+    with s.db() as conn:
+        changed = conn.execute("UPDATE response_templates SET name=? WHERE id=?", (name, template_id))
+        if changed.rowcount != 1:
+            raise HTTPException(404, "Шаблон не найден")
+    s.audit(None, "template_renamed", details={"template_id": template_id})
+    return {"id": template_id, "name": name}
+
+
+@router.get("/api/templates/{template_id}/file", dependencies=[Depends(auth)])
+def download_template(template_id: str):
+    row = s.one("SELECT filename,document FROM response_templates WHERE id=?", (template_id,))
+    if not row:
         raise HTTPException(404, "Шаблон не найден")
-    return create_template(body)
+    filename = quote(row["filename"], safe="")
+    return Response(row["document"], media_type=DOCX_MEDIA_TYPE,
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"})
+
+
+@router.post("/api/templates/{template_id}/index", dependencies=[Depends(admin)])
+async def index_template(template_id: str):
+    if not s.one("SELECT id FROM response_templates WHERE id=?", (template_id,)):
+        raise HTTPException(404, "Шаблон не найден")
+    try:
+        await template_index.index_template(template_id)
+    except Exception as exc:
+        ai_failure(exc)
+    return {"id": template_id, "indexed": True}
+
+
+@router.delete("/api/templates/{template_id}", dependencies=[Depends(admin)])
+async def remove_template(template_id: str):
+    try:
+        await template_index.delete_template(template_id)
+    except ValueError as exc:
+        raise HTTPException(404, "Шаблон не найден") from exc
+    except Exception as exc:
+        ai_failure(exc)
+    s.audit(None, "template_deleted", details={"template_id": template_id})
+    return {"id": template_id}
