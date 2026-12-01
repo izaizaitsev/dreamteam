@@ -45,6 +45,8 @@
 docker compose --env-file .env.production -f compose.production.yaml up --build -d
 ```
 
-В боевых настройках заполните APP_DOMAIN, ACME_EMAIL, ADMIN_PASSWORD, POSTGRES_PASSWORD, QDRANT_API_KEY и фиксированный QDRANT_IMAGE. HTTPS обеспечивает Caddy. Наружу открыты порты 80 и 443.
+В боевых настройках заполните ADMIN_PASSWORD, POSTGRES_PASSWORD, QDRANT_API_KEY и фиксированный QDRANT_IMAGE. Интерфейс доступен по HTTP на порту 80 через nginx. Для новой базы Qdrant с текущим адаптером используйте `qdrant/qdrant:v1.18.3`. При переносе существующего тома сохраните прежнюю совместимую версию Qdrant.
+
+nginx разрешает имена backend и frontend при запуске. Если эти контейнеры пересоздали отдельно, перезапустите nginx командой `docker compose --env-file .env.production -f compose.production.yaml restart nginx`.
 
 Подробные локальные инструкции: [развёртывание](docs/DEPLOYMENT.md), [обработка обращений](docs/WORKFLOW.md). Все Markdown-файлы проекта, кроме README.md, хранятся в docs/ и не включаются в коммиты.

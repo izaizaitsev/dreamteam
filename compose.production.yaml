@@ -2,27 +2,11 @@
 name: dreamteam-production
 
 services:
-  proxy:
-    image: caddy:2.10.2-alpine
+  nginx:
+    image: nginx:1.30.8-alpine
     restart: unless-stopped
-    environment:
-      APP_DOMAIN: ${APP_DOMAIN:?Set the public domain in .env.production}
-      ACME_EMAIL: ${ACME_EMAIL:?Set the TLS certificate contact email}
     ports:
       - "80:80"
-      - "443:443"
-    volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
-    depends_on:
-      - nginx
-    networks:
-      - app
-
-  nginx:
-    image: nginx:1.28-alpine
-    restart: unless-stopped
     volumes:
       - ./deploy/nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:
@@ -52,7 +36,7 @@ services:
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set a unique administrator password of at least 12 characters}
       SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-28800}
-      SESSION_COOKIE_SECURE: "true"
+      SESSION_COOKIE_SECURE: "false"
       PGHOST: postgres
       PGDATABASE: dreamteam
       PGUSER: dreamteam
@@ -119,5 +103,3 @@ volumes:
   postgres-data:
   app-data:
   qdrant-storage:
-  caddy-data:
-  caddy-config:
