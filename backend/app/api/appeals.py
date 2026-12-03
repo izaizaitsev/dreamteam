@@ -6,7 +6,7 @@ from ..services import processing as p
 from ..repositories import database as s
 from ..services.importers import AppealImportDTO, insert_appeal
 from ..services.indexing import index_case
-from .dependencies import admin, auth, lawyer, fail, ai_failure
+from .dependencies import Identity, ai_failure, appeal_editor, auth, fail, identity, lawyer, workspace_user
 
 router = APIRouter()
 
@@ -17,7 +17,7 @@ class ManualAppealInput(BaseModel):
     applicant_name: str | None = None
 
 
-@router.post("/api/appeals", status_code=201, dependencies=[Depends(admin)])
+@router.post("/api/appeals", status_code=201, dependencies=[Depends(workspace_user)])
 def create_appeal(body: ManualAppealInput):
     fields = {
         "external_id": f"MANUAL-{s.uid()}",
@@ -48,16 +48,16 @@ def appeals(status: str | None = None, q: str | None = None):
 
 
 
-@router.get("/api/appeals/{appeal_id}", dependencies=[Depends(auth)])
-def detail(appeal_id: str):
+@router.get("/api/appeals/{appeal_id}")
+def detail(appeal_id: str, user: Identity = Depends(identity)):
     try:
-        return p.detail(appeal_id)
+        return p.detail(appeal_id, include_audit=not (user.browser_session and user.role == "OPERATOR"))
     except ValueError as exc:
         raise HTTPException(404, str(exc)) from exc
 
 
 
-@router.post("/api/appeals/{appeal_id}/process", dependencies=[Depends(lawyer)])
+@router.post("/api/appeals/{appeal_id}/process", dependencies=[Depends(appeal_editor)])
 async def process(appeal_id: str):
     try:
         return await p.process(appeal_id)
@@ -66,7 +66,7 @@ async def process(appeal_id: str):
 
 
 
-@router.post("/api/appeals/{appeal_id}/retrieve", dependencies=[Depends(lawyer)])
+@router.post("/api/appeals/{appeal_id}/retrieve", dependencies=[Depends(appeal_editor)])
 async def retrieve(appeal_id: str):
     try:
         return await p.search(appeal_id)
@@ -75,7 +75,7 @@ async def retrieve(appeal_id: str):
 
 
 
-@router.post("/api/appeals/{appeal_id}/load-context", dependencies=[Depends(lawyer)])
+@router.post("/api/appeals/{appeal_id}/load-context", dependencies=[Depends(appeal_editor)])
 def context(appeal_id: str):
     try:
         return p.load_context(appeal_id)
@@ -88,7 +88,7 @@ class DraftGenerationInput(BaseModel):
     instruction: str = Field(default="", max_length=4000)
 
 
-@router.post("/api/appeals/{appeal_id}/generate-draft", dependencies=[Depends(lawyer)])
+@router.post("/api/appeals/{appeal_id}/generate-draft", dependencies=[Depends(appeal_editor)])
 async def generate(appeal_id: str, body: DraftGenerationInput | None = None):
     try:
         return await p.create_draft(appeal_id, body.instruction.strip() if body else "")

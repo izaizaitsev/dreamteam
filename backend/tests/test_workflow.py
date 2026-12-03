@@ -335,6 +335,34 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn("test-authorization-key", self.client.get(
             "/api/settings/gigachat", headers=admin).text)
 
+    def test_browser_operator_can_work_without_access_to_admin_pages(self):
+        headers = {"X-Requested-With": "DreamTeam"}
+        with TestClient(app, base_url="https://testserver") as browser:
+            login = "/api/auth/login"
+            credentials = {"username": settings.operator_username, "password": settings.admin_password}
+            self.assertEqual(browser.post(login, headers=headers, json={**credentials, "password": "wrong"}).status_code, 401)
+            self.assertEqual(browser.post(login, headers=headers, json=credentials).json(), {"role": "OPERATOR"})
+            self.assertEqual(browser.get("/api/me").json(), {"role": "OPERATOR"})
+
+            self.assertEqual(browser.post("/api/appeals", json={"text": "Обращение"}).status_code, 403)
+            created = browser.post("/api/appeals", headers=headers, json={"text": "Обращение"})
+            self.assertEqual(created.status_code, 201)
+            appeal_url = f"/api/appeals/{created.json()['id']}"
+            self.assertEqual(browser.get(appeal_url).json()["audit"], [])
+            self.assertEqual(browser.post(f"{appeal_url}/mark-resolved", headers=headers, json={"actor": "operator"}).status_code, 403)
+            self.assertEqual(browser.post("/api/drafts/example/approve", headers=headers, json={"actor": "operator"}).status_code, 403)
+            self.assertEqual(browser.get("/api/audit").status_code, 403)
+            self.assertEqual(browser.get("/api/settings/garant").status_code, 403)
+            self.assertEqual(browser.put("/api/settings/garant", headers=headers, json={"enabled": False}).status_code, 403)
+
+            self.assertEqual(browser.post("/api/auth/logout", headers=headers).status_code, 200)
+            self.assertEqual(browser.get("/api/me").status_code, 401)
+            admin = browser.post(login, headers=headers, json={**credentials, "username": settings.admin_username})
+            self.assertEqual(admin.json(), {"role": "ADMIN"})
+            self.assertEqual(browser.get("/api/audit").status_code, 200)
+            self.assertEqual(browser.get("/api/settings/garant").status_code, 200)
+            self.assertEqual(browser.get(appeal_url).json()["audit"][0]["action"], "appeal_created")
+
     def test_example_new_appeals_is_importable(self):
         examples = json.loads(Path("examples/new-appeals.json").read_text(encoding="utf-8"))
         self.assertEqual(len(examples), 2)

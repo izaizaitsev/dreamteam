@@ -5,7 +5,7 @@ from ..repositories import database as s
 from ..services.indexing import index_case
 from ..services import template_index
 from ..core.settings import settings
-from .dependencies import auth, admin, ai_failure
+from .dependencies import auth, ai_failure, workspace_user
 
 router = APIRouter()
 
@@ -36,7 +36,7 @@ async def index_pending_cases():
     return report
 
 
-@router.post("/api/index/upsert", dependencies=[Depends(admin)])
+@router.post("/api/index/upsert", dependencies=[Depends(workspace_user)])
 async def index_upsert():
     report = await index_pending_cases()
     report["templates"] = await template_index.index_templates()
@@ -44,7 +44,7 @@ async def index_upsert():
 
 
 
-@router.post("/api/index/rebuild", dependencies=[Depends(admin)])
+@router.post("/api/index/rebuild", dependencies=[Depends(workspace_user)])
 async def index_rebuild():
     try:
         await ai.delete_collection()

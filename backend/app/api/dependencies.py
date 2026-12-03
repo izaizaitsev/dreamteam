@@ -1,29 +1,49 @@
 """Role checks and external service error mapping."""
 import hmac
+from typing import NamedTuple
 import httpx
 from fastapi import Depends, Header, HTTPException, Request
 from ..core.settings import settings
-from ..core.sessions import COOKIE_NAME, valid_session
+from ..core.sessions import COOKIE_NAME, session_role
 
 
-def auth(request: Request, x_api_key: str | None = Header(default=None)):
+class Identity(NamedTuple):
+    role: str
+    browser_session: bool
+
+
+def identity(request: Request, x_api_key: str | None = Header(default=None)) -> Identity:
     keys = {"ADMIN": [settings.admin_api_key, settings.api_key],
             "LAWYER": [settings.lawyer_api_key], "OPERATOR": [settings.operator_api_key]}
     for role, values in keys.items():
         if x_api_key and any(key and hmac.compare_digest(x_api_key, key) for key in values):
-            return role
-    if valid_session(request.cookies.get(COOKIE_NAME)):
+            return Identity(role, browser_session=False)
+    role = session_role(request.cookies.get(COOKIE_NAME))
+    if role:
         if request.method not in {"GET", "HEAD", "OPTIONS"} and request.headers.get("X-Requested-With") != "DreamTeam":
             raise HTTPException(403, "Недопустимый источник запроса")
-        return "ADMIN"
+        return Identity(role, browser_session=True)
     raise HTTPException(401, "Требуется вход в систему")
 
+
+def auth(user: Identity = Depends(identity)) -> str:
+    return user.role
 
 
 def admin(role: str = Depends(auth)):
     if role != "ADMIN":
         raise HTTPException(403, "Требуется роль ADMIN")
 
+
+
+def workspace_user(user: Identity = Depends(identity)):
+    if user.role != "ADMIN" and not (user.role == "OPERATOR" and user.browser_session):
+        raise HTTPException(403, "Недостаточно прав для работы с данными")
+
+
+def appeal_editor(user: Identity = Depends(identity)):
+    if user.role != "LAWYER":
+        workspace_user(user)
 
 
 def lawyer(role: str = Depends(auth)):

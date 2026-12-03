@@ -1,12 +1,11 @@
-"""Administrator login/logout. There is deliberately no registration endpoint."""
-import hashlib
+"""Browser login and logout."""
 import hmac
 import secrets
 import time
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from ..core.settings import settings
-from ..core.sessions import COOKIE_NAME, credential_version, token_hash
+from ..core.sessions import COOKIE_NAME, SessionRole, credential_version, token_hash
 from ..repositories import database as storage
 from .dependencies import auth
 
@@ -26,23 +25,26 @@ class LoginInput(BaseModel):
 @router.post("/login", dependencies=[Depends(browser_write)])
 def login(body: LoginInput, request: Request, response: Response):
     # Hash both operands before comparing to support Unicode and equal-length comparison.
-    username_ok = hmac.compare_digest(hashlib.sha256(body.username.encode()).digest(),
-                                      hashlib.sha256(settings.admin_username.encode()).digest())
-    password_ok = hmac.compare_digest(hashlib.sha256(body.password.encode()).digest(),
-                                      hashlib.sha256(settings.admin_password.encode()).digest())
-    if not settings.admin_password or not (username_ok and password_ok):
+    username = token_hash(body.username)
+    admin_ok = hmac.compare_digest(username, token_hash(settings.admin_username))
+    operator_ok = hmac.compare_digest(username, token_hash(settings.operator_username))
+    password_ok = hmac.compare_digest(token_hash(body.password), token_hash(settings.admin_password))
+    if not settings.admin_password or not password_ok or not (admin_ok or operator_ok):
         raise HTTPException(401, "Неверный логин или пароль")
+    role: SessionRole = "ADMIN" if admin_ok else "OPERATOR"
     old_token = request.cookies.get(COOKIE_NAME)
-    if old_token:
-        storage.execute("DELETE FROM admin_sessions WHERE token_hash=?", (token_hash(old_token),))
-    storage.execute("DELETE FROM admin_sessions WHERE expires_at<=?", (int(time.time()),))
     token = secrets.token_urlsafe(32)
-    storage.execute("INSERT INTO admin_sessions VALUES (?,?,?)",
-                    (token_hash(token), int(time.time()) + settings.session_ttl_seconds, credential_version()))
+    now = int(time.time())
+    with storage.db() as conn:
+        if old_token:
+            conn.execute("DELETE FROM admin_sessions WHERE token_hash=?", (token_hash(old_token),))
+        conn.execute("DELETE FROM admin_sessions WHERE expires_at<=?", (now,))
+        conn.execute("INSERT INTO admin_sessions VALUES (?,?,?)",
+                     (token_hash(token), now + settings.session_ttl_seconds, credential_version(role)))
     response.set_cookie(COOKIE_NAME, token, max_age=settings.session_ttl_seconds,
                         httponly=True, secure=settings.session_cookie_secure, samesite="strict", path="/")
     response.headers["Cache-Control"] = "no-store"
-    return {"role": "ADMIN"}
+    return {"role": role}
 
 
 @router.post("/logout", dependencies=[Depends(browser_write), Depends(auth)])

@@ -10,7 +10,7 @@ from ..core.settings import settings
 from ..repositories import database as s
 from ..services import template_index
 from ..services.template_documents import DOCX_MEDIA_TYPE, MAX_DOCUMENT_BYTES, read_template
-from .dependencies import admin, ai_failure, auth
+from .dependencies import ai_failure, auth, workspace_user
 
 router = APIRouter()
 TEMPLATES_PER_PAGE = 5
@@ -46,7 +46,7 @@ def templates(page: int | None = Query(default=None, ge=1)):
     return {"items": items, "total": total, "page": page, "pages": pages}
 
 
-@router.post("/api/templates", status_code=201, dependencies=[Depends(admin)])
+@router.post("/api/templates", status_code=201, dependencies=[Depends(workspace_user)])
 async def upload_template(file: UploadFile = File(...), name: str | None = Form(None),
                           index_now: bool = Form(True)):
     filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
@@ -78,7 +78,7 @@ async def upload_template(file: UploadFile = File(...), name: str | None = Form(
     return {"id": template_id, "name": name, "indexed": indexed, "index_error": index_error}
 
 
-@router.put("/api/templates/{template_id}", dependencies=[Depends(admin)])
+@router.put("/api/templates/{template_id}", dependencies=[Depends(workspace_user)])
 def rename_template(template_id: str, body: TemplateName):
     name = validate_name(body.name)
     with s.db() as conn:
@@ -99,7 +99,7 @@ def download_template(template_id: str):
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"})
 
 
-@router.post("/api/templates/{template_id}/index", dependencies=[Depends(admin)])
+@router.post("/api/templates/{template_id}/index", dependencies=[Depends(workspace_user)])
 async def index_template(template_id: str):
     if not s.one("SELECT id FROM response_templates WHERE id=?", (template_id,)):
         raise HTTPException(404, "Шаблон не найден")
@@ -110,7 +110,7 @@ async def index_template(template_id: str):
     return {"id": template_id, "indexed": True}
 
 
-@router.delete("/api/templates/{template_id}", dependencies=[Depends(admin)])
+@router.delete("/api/templates/{template_id}", dependencies=[Depends(workspace_user)])
 async def remove_template(template_id: str):
     try:
         await template_index.delete_template(template_id)

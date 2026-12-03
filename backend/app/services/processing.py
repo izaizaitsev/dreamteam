@@ -188,7 +188,7 @@ async def process(appeal_id: str):
     return detail(appeal_id)
 
 
-def detail(appeal_id: str) -> dict:
+def detail(appeal_id: str, *, include_audit: bool = True) -> dict:
     row = appeal(appeal_id)
     row["raw_payload"] = json.loads(row["raw_payload"])
     row["legal_required"] = True
@@ -201,5 +201,7 @@ def detail(appeal_id: str) -> dict:
         draft["ai_payload"] = json.loads(draft["ai_payload"])
         draft["ai_payload"].pop("confidence", None)
     row["draft"] = draft
-    row["audit"] = s.all_rows("SELECT * FROM audit WHERE appeal_id=? ORDER BY created_at DESC", (appeal_id,))
+    row["audit"] = []
+    if include_audit:
+        row["audit"] = s.all_rows("SELECT * FROM audit WHERE appeal_id=? ORDER BY created_at DESC", (appeal_id,))
     return row

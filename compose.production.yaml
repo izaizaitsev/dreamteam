@@ -35,6 +35,7 @@ services:
     environment:
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set a unique administrator password of at least 12 characters}
+      OPERATOR_USERNAME: ${OPERATOR_USERNAME:-operator}
       SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-28800}
       SESSION_COOKIE_SECURE: "false"
       PGHOST: postgres

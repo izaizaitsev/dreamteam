@@ -11,6 +11,7 @@ load_dotenv(Path(__file__).resolve().parents[3] / ".env")
 class Settings:
     admin_username: str = os.getenv("ADMIN_USERNAME", "admin")
     admin_password: str = os.getenv("ADMIN_PASSWORD", "")
+    operator_username: str = os.getenv("OPERATOR_USERNAME", "operator")
     session_ttl_seconds: int = int(os.getenv("SESSION_TTL_SECONDS", "28800"))
     session_cookie_secure: bool = os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true"
     database_path: str = os.getenv("DATABASE_PATH", "app/data/appeals.sqlite3")

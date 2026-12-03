@@ -21,6 +21,7 @@ services:
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       # Validate at backend startup so maintenance commands work without credentials.
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      OPERATOR_USERNAME: ${OPERATOR_USERNAME:-operator}
       SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-28800}
       SESSION_COOKIE_SECURE: "false"
       PGHOST: postgres

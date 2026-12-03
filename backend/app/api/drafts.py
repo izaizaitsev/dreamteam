@@ -2,7 +2,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from .dependencies import auth, lawyer, ai_failure
+from .dependencies import ai_failure, appeal_editor, auth, lawyer
 from ..services import draft_chat, review
 
 router = APIRouter()
@@ -24,7 +24,7 @@ class ChatInput(BaseModel):
     base_text: str = Field(max_length=100000)
 
 
-@router.post("/api/drafts/{draft_id}/chat", dependencies=[Depends(lawyer)])
+@router.post("/api/drafts/{draft_id}/chat", dependencies=[Depends(appeal_editor)])
 async def chat(draft_id: str, body: ChatInput, role: str = Depends(auth)):
     try:
         return await draft_chat.refine(draft_id, body.instruction, body.text, body.base_text, role)
@@ -38,7 +38,7 @@ def translate(exc: review.ReviewError):
     raise HTTPException(exc.status_code, str(exc)) from exc
 
 
-@router.put("/api/drafts/{draft_id}", dependencies=[Depends(lawyer)])
+@router.put("/api/drafts/{draft_id}", dependencies=[Depends(appeal_editor)])
 def edit_draft(draft_id: str, body: DraftEdit):
     try:
         return review.edit_draft(draft_id, body.text, body.actor)
@@ -62,7 +62,7 @@ def reject(draft_id: str, body: Review):
         translate(exc)
 
 
-@router.get("/api/drafts/{draft_id}/export-docx", dependencies=[Depends(lawyer)])
+@router.get("/api/drafts/{draft_id}/export-docx", dependencies=[Depends(appeal_editor)])
 def export_docx(draft_id: str):
     try:
         path = review.export_docx(draft_id)

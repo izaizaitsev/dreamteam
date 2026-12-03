@@ -10,12 +10,12 @@ from ..repositories import database as s
 from ..services.importers import BitrixJsonAdapter, insert_appeal, records, normalize_text
 from ..services.indexing import index_case
 from ..core.settings import settings
-from .dependencies import auth, admin, fail
+from .dependencies import auth, fail, workspace_user
 
 router = APIRouter()
 
 
-@router.post("/api/import/appeals", dependencies=[Depends(admin)])
+@router.post("/api/import/appeals", dependencies=[Depends(workspace_user)])
 async def import_appeals(request: Request):
     try:
         items = records(await request.json())
@@ -48,7 +48,7 @@ async def import_appeals(request: Request):
 
 
 
-@router.post("/api/import/resolved-cases", dependencies=[Depends(admin)])
+@router.post("/api/import/resolved-cases", dependencies=[Depends(workspace_user)])
 async def import_cases(request: Request, index_now: bool = False):
     try:
         items = records(await request.json())
@@ -95,7 +95,7 @@ async def import_cases(request: Request, index_now: bool = False):
 
 
 
-@router.post("/api/cases/decision-file", dependencies=[Depends(admin)])
+@router.post("/api/cases/decision-file", dependencies=[Depends(workspace_user)])
 async def upload_decision_file(external_id: str, file: UploadFile = File(...)):
     case = s.one("SELECT id FROM cases WHERE external_id=?", (external_id,))
     if not case:
