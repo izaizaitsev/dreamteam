@@ -52,6 +52,13 @@ CREATE TABLE IF NOT EXISTS drafts (
  document_uri TEXT
 );
 CREATE INDEX IF NOT EXISTS drafts_appeal ON drafts(appeal_id,created_at);
+CREATE TABLE IF NOT EXISTS draft_versions (
+ run_id TEXT NOT NULL, iteration INTEGER NOT NULL, draft_id TEXT NOT NULL REFERENCES drafts(id),
+ answer TEXT NOT NULL, assessment TEXT NOT NULL, garant_report TEXT, garant_references TEXT NOT NULL,
+ generator_prompt_version TEXT, generator_usage TEXT, input_text TEXT, instruction TEXT,
+ created_at TEXT NOT NULL, PRIMARY KEY (run_id,iteration)
+);
+CREATE INDEX IF NOT EXISTS draft_versions_draft ON draft_versions(draft_id,created_at);
 CREATE TABLE IF NOT EXISTS draft_chat (
  id TEXT PRIMARY KEY, draft_id TEXT NOT NULL REFERENCES drafts(id),
  role TEXT NOT NULL CHECK(role IN ('user','assistant')), content TEXT NOT NULL,

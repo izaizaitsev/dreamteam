@@ -31,6 +31,7 @@ class Settings:
     qdrant_url: str = os.getenv("QDRANT_BASE_URL", f"http://localhost:{os.getenv('QDRANT_HTTP_PORT', '6333')}")
     qdrant_key: str = os.getenv("QDRANT_API_KEY", "")
     retrieval_top_k: int = int(os.getenv("RAG_RETRIEVAL_TOP_K", "8"))
+    draft_review_timeout_seconds: int = int(os.getenv("DRAFT_REVIEW_TIMEOUT_SECONDS", "600"))
     gigachat_key: str = os.getenv("GIGACHAT_AUTH_KEY", "")
     gigachat_scope: str = os.getenv("GIGACHAT_SCOPE", "GIGACHAT_API_PERS")
     gigachat_oauth_url: str = os.getenv("GIGACHAT_OAUTH_URL", "https://ngw.devices.sberbank.ru:9443/api/v2/oauth")

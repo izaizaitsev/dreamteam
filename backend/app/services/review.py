@@ -4,39 +4,26 @@ from pathlib import Path
 from docx import Document
 from ..repositories import database as repository
 from ..core.settings import settings
-from .processing import set_status
+from .draft_storage import ReviewError, guard_draft, set_appeal_status
 
 
-class ReviewError(Exception):
-    def __init__(self, status_code: int, message: str):
-        super().__init__(message)
-        self.status_code = status_code
-
-
-def pending_draft(draft_id: str) -> dict:
-    draft = repository.one("SELECT * FROM drafts WHERE id=?", (draft_id,))
-    if not draft:
-        raise ReviewError(404, "Черновик не найден")
-    if draft["status"] != "PENDING":
-        raise ReviewError(409, "Черновик уже рассмотрен")
-    return draft
-
-
-def edit_draft(draft_id: str, text: str, actor: str) -> dict:
-    draft = pending_draft(draft_id)
-    repository.execute("UPDATE drafts SET edited_text=? WHERE id=?", (text, draft_id))
-    repository.audit(draft["appeal_id"], "draft_edited", actor, {"draft_id": draft_id})
-    return {"status": "saved"}
-
-
-def review_draft(draft_id: str, actor: str, text: str | None, state: str) -> dict:
-    draft = pending_draft(draft_id)
-    final = text or draft["edited_text"]
-    repository.execute("UPDATE drafts SET edited_text=?,status=?,reviewer=?,reviewed_at=? WHERE id=?",
-                       (final, state, actor, repository.now(), draft_id))
-    set_status(draft["appeal_id"], "APPROVED" if state == "APPROVED" else "REJECTED")
-    repository.audit(draft["appeal_id"], "draft_" + state.lower(), actor,
-                     {"draft_id": draft_id, "changed": final != json.loads(draft["ai_payload"])["full_text"]})
+def review_draft(draft: dict, actor: str, state: str) -> dict:
+    draft_id = draft["id"]
+    appeal_id = draft["appeal_id"]
+    payload = json.loads(draft["ai_payload"])
+    details = {"draft_id": draft_id, "quality_status": (payload.get("quality_review") or {}).get("status")}
+    with repository.db() as conn:
+        guard_draft(conn, appeal_id, draft)
+        original = conn.execute("""SELECT answer FROM draft_versions WHERE draft_id=?
+                                   ORDER BY created_at,iteration LIMIT 1""", (draft_id,)).fetchone()
+        original_text = original["answer"] if original else payload.get("full_text")
+        details["changed"] = draft["edited_text"] != payload.get("original_full_text", original_text)
+        conn.execute("UPDATE drafts SET status=?,reviewer=?,reviewed_at=? WHERE id=?",
+                     (state, actor, repository.now(), draft_id))
+        set_appeal_status(conn, appeal_id, state)
+        conn.execute("INSERT INTO audit VALUES (?,?,?,?,?,?)",
+                     (repository.uid(), appeal_id, "draft_" + state.lower(), actor,
+                      json.dumps(details), repository.now()))
     return {"status": state, "draft_id": draft_id}
 
 

@@ -59,6 +59,7 @@ services:
       GIGACHAT_VERIFY_SSL: "true"
       LLM_MASK_PII: ${LLM_MASK_PII:-true}
       RAG_RETRIEVAL_TOP_K: ${RAG_RETRIEVAL_TOP_K:-8}
+      DRAFT_REVIEW_TIMEOUT_SECONDS: ${DRAFT_REVIEW_TIMEOUT_SECONDS:-600}
     volumes:
       - app-data:/data
     depends_on:

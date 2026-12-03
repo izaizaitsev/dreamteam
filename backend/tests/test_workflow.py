@@ -14,7 +14,14 @@ from app.main import app
 from app.core.settings import settings
 from app.integrations.credentials import gigachat_key
 from app.services.template_documents import DOCX_MEDIA_TYPE
+from app.services.draft_agents import DraftRevision, ReviewerResponse, ReviewScores
 from app.repositories import database as s
+
+
+def rating(*, errors=(), recommendations=(), **overrides):
+    scores = {**dict.fromkeys(ReviewScores.model_fields, 2), **overrides}
+    return ReviewerResponse(scores=scores, total=sum(scores.values()), errors=list(errors),
+                            recommendations=list(recommendations), legal_claims=[], references=[])
 
 
 class WorkflowTest(unittest.TestCase):
@@ -51,7 +58,7 @@ class WorkflowTest(unittest.TestCase):
         self.client.post("/api/import/appeals", json=[{"external_id": "SSL-1", "text": "Протечка трубы"}])
         appeal_id = self.client.get("/api/appeals").json()[0]["id"]
 
-        async def fail_search(_appeal_id):
+        async def fail_search(_appeal_id, *, track_status):
             raise httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
 
         with patch("app.services.processing.search", fail_search):
@@ -79,17 +86,154 @@ class WorkflowTest(unittest.TestCase):
         instruction = "Ответь в двух абзацах"
         self.assertEqual(self.client.post(f"{path}/generate-draft", json={"instruction": "x" * 4001}).status_code, 422)
         with patch.object(ai.gigachat, "structured", new_callable=AsyncMock,
-                          return_value=(ai.Draft(header={}, body="Ответ", closing=None), {})) as model, \
+                          side_effect=[(ai.Draft(header={}, body="Ответ", closing=None), {}), (rating(), {})]) as model, \
              patch("app.services.legal_research.collect", new_callable=AsyncMock, return_value=None):
             generated = self.client.post(f"{path}/generate-draft", json={"instruction": f" {instruction} "})
         self.assertEqual(generated.status_code, 200, generated.text)
-        model_payload = model.await_args.args[2]
+        model_payload = model.await_args_list[0].args[2]
         self.assertEqual(model_payload["user_instruction"], instruction)
         self.assertEqual(model_payload["appeal"]["text"], "Описание обращения")
         saved = self.client.get(path).json()
         self.assertEqual(saved["text"], "Описание обращения")
         self.assertEqual(saved["draft"]["edited_text"], "Ответ")
         self.assertEqual(saved["draft"]["ai_payload"]["generation_instruction"], instruction)
+
+    def test_three_corrections_each_get_independent_review_and_persist(self):
+        appeal_id = self.client.post("/api/appeals", json={"text": "Запрос о состоянии трубы"}).json()["id"]
+        revisions = iter(["Вторая версия", "Третья версия", "Четвёртая версия"])
+        reviewed = []
+
+        async def model(schema, system, payload):
+            if schema is ai.Draft:
+                return ai.Draft(header={}, body="Первая версия", closing=None), {}
+            if schema is DraftRevision:
+                self.assertEqual(payload["feedback"]["errors"], ["Нет ответа на вопрос о трубе"])
+                self.assertEqual(payload["feedback"]["recommendations"], ["Ответьте на вопрос о трубе"])
+                return DraftRevision(full_text=next(revisions), message="Ответ уточнён"), {}
+            self.assertIs(schema, ReviewerResponse)
+            self.assertNotIn("feedback", payload)
+            self.assertNotIn("current_text", payload)
+            reviewed.append(payload["full_text"])
+            return rating(completeness=1, errors=["Нет ответа на вопрос о трубе"],
+                          recommendations=["Ответьте на вопрос о трубе"]), {}
+
+        with patch.object(ai.gigachat, "structured", side_effect=model) as llm, \
+             patch("app.services.legal_research.collect", new_callable=AsyncMock, return_value=None) as garant:
+            response = self.client.post(f"/api/appeals/{appeal_id}/generate-draft")
+        self.assertEqual(response.status_code, 200, response.text)
+        draft = response.json()
+        self.assertEqual(draft["quality_review"]["status"], "MANUAL_REQUIRED")
+        self.assertEqual(draft["quality_review"]["iteration"], 4)
+        self.assertEqual(draft["quality_review"]["total"], 11)
+        self.assertEqual(llm.await_count, 8)
+        self.assertEqual([call.args[0] for call in garant.await_args_list], reviewed)
+        versions = s.all_rows("SELECT * FROM draft_versions WHERE draft_id=? ORDER BY iteration", (draft["draft_id"],))
+        self.assertEqual([row["answer"] for row in versions], reviewed)
+        self.assertEqual([json.loads(row["assessment"])["status"] for row in versions],
+                         ["NEEDS_REVISION", "NEEDS_REVISION", "NEEDS_REVISION", "MANUAL_REQUIRED"])
+        self.assertEqual(self.client.get(f"/api/appeals/{appeal_id}/draft").json()["status"], "PENDING")
+
+    def test_fresh_review_after_chat_and_edited_approval_request(self):
+        appeal_id = self.client.post("/api/appeals", json={"text": "Проверка трубы"}).json()["id"]
+        route = f"/api/appeals/{appeal_id}/generate-draft"
+        older_history = [{"role": "user", "content": f"Уточнение {index}"} for index in range(14)]
+
+        async def model(schema, system, payload):
+            if schema is ai.Draft:
+                return ai.Draft(header={}, body="Первый ответ", closing=None), {}
+            if schema is DraftRevision:
+                if not payload["preserve_text"]:
+                    self.assertEqual(payload["history"], [*older_history, {"role": "user", "content": "Новые данные"}])
+                return DraftRevision(full_text="Ответ после уточнения", message="Ответ уточнён"), {}
+            self.assertIs(schema, ReviewerResponse)
+            self.assertNotIn("feedback", payload)
+            if payload["full_text"] == "Ответ после уточнения":
+                self.assertEqual(payload["history"], [*older_history, {"role": "user", "content": "Новые данные"}])
+            if payload["full_text"] == "Правка сотрудника":
+                raise RuntimeError("Reviewer unavailable")
+            return rating(), {}
+
+        with patch.object(ai.gigachat, "structured", side_effect=model), \
+             patch("app.services.legal_research.collect", new_callable=AsyncMock, return_value=None) as garant:
+            first_draft_id = self.client.post(route).json()["draft_id"]
+            for item in older_history:
+                s.execute("INSERT INTO draft_chat VALUES (?,?,?,?,?,?)",
+                          (s.uid(), first_draft_id, item["role"], item["content"], "Первый ответ", s.now()))
+            draft_id = self.client.post(route).json()["draft_id"]
+            path = f"/api/drafts/{draft_id}"
+            chatbot = self.client.post(f"{path}/chat", json={
+                "base_text": "Первый ответ", "text": "Первый ответ", "instruction": "Новые данные",
+            })
+            self.assertEqual(chatbot.status_code, 200, chatbot.text)
+            self.assertEqual(chatbot.json()["quality_review"]["total"], 12)
+            submitted = self.client.post(f"{path}/approve", json={
+                "actor": "Юрист", "text": "Правка сотрудника", "base_text": "Ответ после уточнения",
+            })
+            self.assertEqual(submitted.status_code, 200, submitted.text)
+            self.assertTrue(submitted.json()["confirmation_required"])
+            self.assertEqual(submitted.json()["quality_review"]["status"], "MANUAL_REQUIRED")
+            self.assertIsNone(submitted.json()["quality_review"]["total"])
+        self.assertEqual(garant.await_count, 4)
+        saved = self.client.get(f"/api/appeals/{appeal_id}/draft").json()
+        self.assertEqual((saved["status"], saved["edited_text"]), ("PENDING", "Правка сотрудника"))
+        stale = self.client.post(f"{path}/approve", json={"actor": "Юрист", "base_text": "Ответ после уточнения"})
+        self.assertEqual(stale.status_code, 409)
+        stale_review = self.client.post(f"{path}/approve", json={
+            "actor": "Юрист", "base_text": "Правка сотрудника",
+            "base_review_run_id": chatbot.json()["ai_payload"]["review_run_id"],
+        })
+        self.assertEqual(stale_review.status_code, 409)
+        confirmed = self.client.post(f"{path}/approve", json={
+            "actor": "Юрист", "base_text": "Правка сотрудника",
+            "base_review_run_id": saved["ai_payload"]["review_run_id"],
+        })
+        self.assertEqual(confirmed.json()["status"], "APPROVED")
+        saved_versions = s.all_rows("SELECT * FROM draft_versions WHERE draft_id=? ORDER BY created_at", (draft_id,))
+        self.assertEqual([json.loads(row["assessment"])["total"] for row in saved_versions], [12, 12, None])
+
+    def test_garant_failure_hands_first_candidate_to_human(self):
+        appeal_id = self.client.post("/api/appeals", json={"text": "Проверка трубы"}).json()["id"]
+        report = {"sources": [], "warnings": ["Ошибка Гаранта"], "check_failed": True}
+        with patch.object(ai.gigachat, "structured", new_callable=AsyncMock,
+                          side_effect=[(ai.Draft(header={}, body="Ответ", closing=None), {}), (rating(), {})]) as llm, \
+             patch("app.services.legal_research.collect", new_callable=AsyncMock, return_value=report):
+            result = self.client.post(f"/api/appeals/{appeal_id}/generate-draft")
+        self.assertEqual(result.status_code, 200, result.text)
+        review = result.json()["quality_review"]
+        self.assertEqual((review["status"], review["iteration"]), ("MANUAL_REQUIRED", 1))
+        self.assertIn("Ошибка Гаранта", review["errors"])
+        self.assertEqual(llm.await_count, 2)
+
+    def test_successful_correction_stops_cycle_and_concurrent_review_cannot_overwrite_draft(self):
+        appeal_id = self.client.post("/api/appeals", json={"text": "Проверка трубы"}).json()["id"]
+        with patch.object(ai.gigachat, "structured", new_callable=AsyncMock, side_effect=[
+            (ai.Draft(header={}, body="Неполный ответ", closing=None), {}),
+            (rating(completeness=1, errors=["Пропущен вопрос"], recommendations=["Ответьте на вопрос"]), {}),
+            (DraftRevision(full_text="Полный ответ", message="Вопрос закрыт"), {}),
+            (rating(), {}),
+        ]) as model, patch("app.services.legal_research.collect", new_callable=AsyncMock, return_value=None):
+            first = self.client.post(f"/api/appeals/{appeal_id}/generate-draft").json()
+        self.assertEqual(model.await_count, 4)
+        self.assertEqual((first["full_text"], first["quality_review"]["status"], first["quality_review"]["iteration"]),
+                         ("Полный ответ", "PASSED", 2))
+
+        draft_id = first["draft_id"]
+
+        async def concurrent_update(schema, system, payload):
+            if schema is DraftRevision:
+                return DraftRevision(full_text="Устаревшая правка", message="Исправлено"), {}
+            s.execute("UPDATE drafts SET edited_text=? WHERE id=?", ("Другая вкладка сохранила правку", draft_id))
+            return rating(), {}
+
+        with patch.object(ai.gigachat, "structured", side_effect=concurrent_update), \
+             patch("app.services.legal_research.collect", new_callable=AsyncMock, return_value=None):
+            rejected = self.client.put(f"/api/drafts/{draft_id}", json={
+                "actor": "Юрист", "text": "Устаревшая правка", "base_text": "Полный ответ",
+            })
+        self.assertEqual(rejected.status_code, 409)
+        self.assertEqual(s.one("SELECT edited_text FROM drafts WHERE id=?", (draft_id,))["edited_text"],
+                         "Другая вкладка сохранила правку")
+        self.assertEqual(s.one("SELECT COUNT(*) AS n FROM draft_versions WHERE draft_id=?", (draft_id,))["n"], 2)
 
     def test_word_templates_are_indexed_retrieved_and_sent_in_full(self):
         from app.services import template_index
@@ -137,6 +281,8 @@ class WorkflowTest(unittest.TestCase):
 
         async def fake_structured(schema, system, payload):
             self.assertEqual(payload["templates"], templates)
+            if schema is ReviewerResponse:
+                return rating(), {}
             return ai.Draft(header={}, body="Сформированный ответ", closing=None), {}
 
         with patch.object(template_index, "embed", new_callable=AsyncMock, return_value=[0.1, 0.2]), \
@@ -147,7 +293,7 @@ class WorkflowTest(unittest.TestCase):
             draft = self.client.post(f"/api/appeals/{appeal_id}/generate-draft")
         self.assertEqual(draft.status_code, 200, draft.text)
         search.assert_awaited_once_with("response_templates", [0.1, 0.2], 2, [template_id])
-        model.assert_awaited_once()
+        self.assertEqual([call.args[0] for call in model.await_args_list], [ai.Draft, ReviewerResponse])
         self.assertNotIn("variants", draft.json())
         self.assertEqual(draft.json()["templates"], templates)
         self.assertEqual(draft.json()["full_text"], "Сформированный ответ")
@@ -225,11 +371,16 @@ class WorkflowTest(unittest.TestCase):
             return []
 
         async def fake_complete(schema, system, payload):
+            if schema is ReviewerResponse:
+                return rating(), {}
+            if schema is DraftRevision:
+                return DraftRevision(full_text=payload["current_text"], message="Правки учтены"), {}
             return ai.Draft(header={}, subject="Ответ", body="Проект ответа", closing=None,
                             used_context_keys=["building_info"]), {"total_tokens": 20}
 
         with patch("app.ai.embed", fake_embed), patch("app.ai.retrieve", fake_retrieve), \
-             patch.object(ai.gigachat, "structured", fake_complete):
+             patch.object(ai.gigachat, "structured", fake_complete), \
+             patch("app.services.legal_research.collect", new_callable=AsyncMock, return_value=None):
             self.assertEqual(self.client.post(f"/api/appeals/{appeal_id}/retrieve").status_code, 200)
             self.assertEqual(self.client.get(f"/api/appeals/{appeal_id}").json()["status"], "NEW")
             response = self.client.post(f"/api/appeals/{appeal_id}/process")

@@ -3,6 +3,7 @@ import json
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, ValidationError
 from ..services import processing as p
+from ..services.draft_storage import LATEST_DRAFT, ReviewError, lock_appeal, set_appeal_status
 from ..repositories import database as s
 from ..services.importers import AppealImportDTO, insert_appeal
 from ..services.indexing import index_case
@@ -61,6 +62,8 @@ def detail(appeal_id: str, user: Identity = Depends(identity)):
 async def process(appeal_id: str):
     try:
         return await p.process(appeal_id)
+    except ReviewError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
     except Exception as exc:
         ai_failure(exc)
 
@@ -92,6 +95,8 @@ class DraftGenerationInput(BaseModel):
 async def generate(appeal_id: str, body: DraftGenerationInput | None = None):
     try:
         return await p.create_draft(appeal_id, body.instruction.strip() if body else "")
+    except ReviewError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
     except Exception as exc:
         ai_failure(exc)
 
@@ -124,31 +129,36 @@ class ResolveInput(BaseModel):
 
 @router.post("/api/appeals/{appeal_id}/mark-resolved", dependencies=[Depends(lawyer)])
 async def mark_resolved(appeal_id: str, body: ResolveInput):
-    row = s.one("SELECT * FROM appeals WHERE id=?", (appeal_id,))
-    if not row:
-        raise HTTPException(404, "Обращение не найдено")
-    if row["status"] == "RESOLVED":
-        saved = s.one("SELECT id,indexed_at FROM cases WHERE external_id=?", (row["external_id"],))
-        if saved:
-            return {"case_id": saved["id"], "indexed": bool(saved["indexed_at"]),
-                    "status": "RESOLVED"}
-    draft = s.one("SELECT * FROM drafts WHERE appeal_id=? AND status='APPROVED' ORDER BY reviewed_at DESC LIMIT 1", (appeal_id,))
-    if not draft:
-        raise HTTPException(409, "Сначала одобрите ответ")
-    existing = s.one("SELECT id FROM cases WHERE external_id=?", (row["external_id"],))
-    case_id = existing["id"] if existing else s.uid()
-    category = json.loads(row["raw_payload"]).get("category_code")
-    decision_file_uri = body.decision_file_uri or draft["document_uri"]
-    if existing:
-        s.execute("UPDATE cases SET appeal_text=?,decision_text=?,decision_file_uri=?,category_code=?,indexed_at=NULL,updated_at=? WHERE id=?",
-            (row["text"], draft["edited_text"], decision_file_uri, category, s.now(), case_id))
-    else:
-        s.execute("INSERT INTO cases VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (case_id, row["external_id"], row["text"], draft["edited_text"],
-             decision_file_uri, category, row["source"], row["building_id"],
-             json.dumps({"origin_appeal_id": appeal_id}, ensure_ascii=False), None, None, s.now(), s.now()))
-    s.audit(appeal_id, "resolved", body.actor, {"case_id": case_id, "decision_file_uri": decision_file_uri})
-    p.set_status(appeal_id, "RESOLVED")
+    try:
+        with s.db() as conn:
+            status = lock_appeal(conn, appeal_id)
+            row = conn.execute("SELECT * FROM appeals WHERE id=?", (appeal_id,)).fetchone()
+            existing = conn.execute("SELECT id,indexed_at FROM cases WHERE external_id=?",
+                                    (row["external_id"],)).fetchone()
+            if status == "RESOLVED" and existing:
+                return {"case_id": existing["id"], "indexed": bool(existing["indexed_at"]), "status": "RESOLVED"}
+            draft = conn.execute(LATEST_DRAFT, (appeal_id,)).fetchone()
+            if not draft or draft["status"] != "APPROVED":
+                raise HTTPException(409, "Сначала одобрите текущий ответ")
+            case_id = existing["id"] if existing else s.uid()
+            category = json.loads(row["raw_payload"]).get("category_code")
+            decision_file_uri = body.decision_file_uri or draft["document_uri"]
+            if existing:
+                conn.execute("""UPDATE cases SET appeal_text=?,decision_text=?,decision_file_uri=?,
+                                category_code=?,indexed_at=NULL,updated_at=? WHERE id=?""",
+                             (row["text"], draft["edited_text"], decision_file_uri, category, s.now(), case_id))
+            else:
+                conn.execute("INSERT INTO cases VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                             (case_id, row["external_id"], row["text"], draft["edited_text"], decision_file_uri,
+                              category, row["source"], row["building_id"],
+                              json.dumps({"origin_appeal_id": appeal_id}, ensure_ascii=False),
+                              None, None, s.now(), s.now()))
+            details = {"case_id": case_id, "decision_file_uri": decision_file_uri}
+            conn.execute("INSERT INTO audit VALUES (?,?,?,?,?,?)",
+                         (s.uid(), appeal_id, "resolved", body.actor, json.dumps(details), s.now()))
+            set_appeal_status(conn, appeal_id, "RESOLVED")
+    except ReviewError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
     indexed = False
     if body.index_now:
         try:

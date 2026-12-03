@@ -4,7 +4,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 TABLES = ("appeals", "cases", "response_templates", "templates", "results",
-          "drafts", "draft_chat", "audit", "admin_sessions")
+          "drafts", "draft_versions", "draft_chat", "audit", "admin_sessions")
 ORDERED_TABLES = ("results", "drafts", "draft_chat")
 
 
