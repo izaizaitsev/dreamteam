@@ -5,6 +5,7 @@ import { download, post, put, request } from "@/lib/api";
 import type { AppealDetail, AppealRow, Draft, DraftPayload } from "@/lib/types";
 import { Badge, EmptyState, formatDate, Icon, statusTone } from "./ui";
 import DraftChat from "./DraftChat";
+import { DraftQuality } from "./DraftQuality";
 
 type Props = { selected: string | null; onSelect: (id: string | null) => void; canReview: boolean; onNotice: (text: string, error?: boolean) => void };
 
@@ -146,6 +147,8 @@ function AppealCard({ id, onSelect, canReview, onNotice }: Props & { id: string 
   const payload = draftPayload(draft);
   const canEdit = draft?.status === "PENDING";
   const canRun = item.status !== "RESOLVED";
+  const dirty = !!draft && editedText !== draft.edited_text;
+  const checkingDraft = busy === "Проверка правок" || busy === "Исправление черновика" || busy === "Создание черновика";
 
   return <>
     <button className="back-link" onClick={() => onSelect(null)}><Icon name="arrow" size={17}/>К очереди обращений</button>
@@ -189,12 +192,85 @@ function AppealCard({ id, onSelect, canReview, onNotice }: Props & { id: string 
                 placeholder="Например, ответь в трёх абзацах и отдельно объясни порядок обращения в диспетчерскую"/>
             </div>
             <button className="button button-primary" type="submit" disabled={!!busy}>
-              <Icon name="spark"/>{busy === "Создание черновика" ? "Выполняется…" : "Создать черновик"}
+              <Icon name="spark"/>{busy === "Создание черновика" ? "Генерация и проверка…" : "Создать черновик"}
             </button>
           </form>
         </section>}
       </div>
-      <section className="panel"><div className="panel-heading"><h2>Черновик ответа</h2>{draft && <Badge tone={statusTone(draft.status)}>{draft.status}</Badge>}</div>{draft && payload ? <>{payload.instruction_warning && <div className="alert alert-amber">{payload.instruction_warning}</div>}{payload.template_code && <div className="template-note"><Icon name="layers" size={16}/>Заполнен шаблон {payload.template_code} · версия {payload.template_version}</div>}{payload.garant_report === null && <p className="muted">Гарант выключен. Черновик не проверен по правовым источникам.</p>}<label className="field-label" htmlFor="draft-text">Текст ответа</label><textarea id="draft-text" className="draft-editor" readOnly={!canEdit || !!busy} value={editedText} onChange={event => setEditedText(event.target.value)}/>{canEdit && <><div className="review-controls"><input value={actor} onChange={event => setActor(event.target.value)} placeholder="Имя проверяющего" aria-label="Имя проверяющего"/><button className="button button-secondary" disabled={!!busy} onClick={() => void run("Сохранение", () => put(`/api/drafts/${draft.id}`, { actor: reviewer(), text: editedText }))}>Сохранить</button>{canReview && <><button className="button button-primary" disabled={!!busy} onClick={() => void run("Одобрение", () => post(`/api/drafts/${draft.id}/approve`, { actor: reviewer(), text: editedText }))}>Одобрить</button><button className="button button-danger" disabled={!!busy} onClick={() => void run("Отклонение", () => post(`/api/drafts/${draft.id}/reject`, { actor: reviewer(), text: editedText }))}>Отклонить</button></>}</div></>}{draft.status === "APPROVED" && canRun && <div className="resolved-box"><div><strong>Ответ одобрен</strong><p>{canReview ? "Экспортируйте Word-файл и сохраните обращение как решённый кейс." : "Готовый ответ доступен для скачивания."}</p></div><button className="button button-secondary" disabled={!!busy} onClick={() => void run("Экспорт Word", () => download(`/api/drafts/${draft.id}/export-docx`, `response-${draft.id}.docx`))}><Icon name="download"/>Скачать Word</button>{canReview && <div className="resolved-controls"><input value={actor} onChange={event => setActor(event.target.value)} placeholder="Имя проверяющего" aria-label="Имя проверяющего"/><input value={decisionUri} onChange={event => setDecisionUri(event.target.value)} placeholder="Путь к итоговому документу (необязательно)"/><label className="checkbox-line"><input type="checkbox" checked={indexResolved} onChange={event => setIndexResolved(event.target.checked)}/>Сразу индексировать</label><button className="button button-primary" disabled={!!busy} onClick={() => void markResolved()}>Отметить решённым</button></div>}</div>}{item.status === "RESOLVED" && <div className="resolved-box"><strong>Обращение решено</strong><p>Ответ сохранён в базе решённых кейсов.</p>{draft.status === "APPROVED" && <button className="button button-secondary" disabled={!!busy} onClick={() => void run("Экспорт Word", () => download(`/api/drafts/${draft.id}/export-docx`, `response-${draft.id}.docx`))}><Icon name="download"/>Скачать Word</button>}</div>}<DraftChat key={draft.id} draftId={draft.id} text={editedText} savedText={draft.edited_text} messages={draft.chat || []} editable={canEdit && canRun} busy={!!busy} onBusy={value => setBusy(value ? "Исправление черновика" : null)} onUpdated={(text, chat) => { void load().catch(error => onNotice(error.message, true)); setEditedText(text); setItem(current => current && current.draft ? { ...current, draft: { ...current.draft, edited_text: text, chat } } : current); }} onNotice={onNotice}/></> : <EmptyState icon="file" title="Черновика пока нет"/>}</section>
+      <section className="panel">
+        <div className="panel-heading">
+          <h2>Черновик ответа</h2>
+          {draft && <Badge tone={statusTone(draft.status)}>{draft.status}</Badge>}
+        </div>
+        {draft && payload ? <>
+          {payload.instruction_warning && <div className="alert alert-amber">{payload.instruction_warning}</div>}
+          {payload.template_code && <div className="template-note">
+            <Icon name="layers" size={16}/>Заполнен шаблон {payload.template_code} · версия {payload.template_version}
+          </div>}
+          <DraftQuality review={payload.quality_review} dirty={dirty} checking={checkingDraft}/>
+          {!dirty && !checkingDraft && payload.garant_report === null &&
+            <p className="muted">Подтверждённые источники Гаранта для этой версии отсутствуют.</p>}
+          <label className="field-label" htmlFor="draft-text">Текст ответа</label>
+          <textarea id="draft-text" className="draft-editor" readOnly={!canEdit || !!busy}
+            value={editedText} onChange={event => setEditedText(event.target.value)}/>
+          {canEdit && <>
+            {canReview && dirty && <p className="muted">Сохраните изменения и проверьте результат перед согласованием.</p>}
+            <div className="review-controls">
+              <input value={actor} onChange={event => setActor(event.target.value)}
+                placeholder="Имя проверяющего" aria-label="Имя проверяющего"/>
+              <button className="button button-secondary" disabled={!!busy || !dirty || !editedText.trim()}
+                onClick={() => void run("Проверка правок", () => put(`/api/drafts/${draft.id}`, {
+                  actor: reviewer(), text: editedText, base_text: draft.edited_text,
+                  base_review_run_id: payload.review_run_id,
+                }))}>Сохранить и проверить</button>
+              {canReview && <>
+                <button className="button button-primary" disabled={!!busy || dirty}
+                  onClick={() => void run("Одобрение", () => post(`/api/drafts/${draft.id}/approve`, {
+                    actor: reviewer(), base_text: draft.edited_text, base_review_run_id: payload.review_run_id,
+                  }))}>Одобрить</button>
+                <button className="button button-danger" disabled={!!busy || dirty}
+                  onClick={() => void run("Отклонение", () => post(`/api/drafts/${draft.id}/reject`, {
+                    actor: reviewer(), base_text: draft.edited_text, base_review_run_id: payload.review_run_id,
+                  }))}>Отклонить</button>
+              </>}
+            </div>
+          </>}
+          {draft.status === "APPROVED" && <div className="resolved-box">
+            <div><strong>{canRun ? "Ответ одобрен" : "Обращение решено"}</strong>
+              <p>{!canRun ? "Ответ сохранён в базе решённых кейсов." :
+                canReview ? "Экспортируйте Word-файл и сохраните обращение как решённый кейс." :
+                  "Готовый ответ доступен для скачивания."}</p>
+            </div>
+            <button className="button button-secondary" disabled={!!busy}
+              onClick={() => void run("Экспорт Word", () => download(
+                `/api/drafts/${draft.id}/export-docx`, `response-${draft.id}.docx`))}>
+              <Icon name="download"/>Скачать Word
+            </button>
+            {canReview && canRun && <div className="resolved-controls">
+              <input value={actor} onChange={event => setActor(event.target.value)}
+                placeholder="Имя проверяющего" aria-label="Имя проверяющего"/>
+              <input value={decisionUri} onChange={event => setDecisionUri(event.target.value)}
+                placeholder="Путь к итоговому документу (необязательно)"/>
+              <label className="checkbox-line">
+                <input type="checkbox" checked={indexResolved}
+                  onChange={event => setIndexResolved(event.target.checked)}/>Сразу индексировать
+              </label>
+              <button className="button button-primary" disabled={!!busy} onClick={() => void markResolved()}>
+                Отметить решённым
+              </button>
+            </div>}
+          </div>}
+          <DraftChat key={draft.id} draftId={draft.id} text={editedText} savedText={draft.edited_text}
+            reviewRunId={payload.review_run_id}
+            messages={draft.chat || []} editable={canEdit && canRun} busy={!!busy}
+            onBusy={value => setBusy(value ? "Исправление черновика" : null)}
+            onUpdated={result => {
+              setEditedText(result.edited_text);
+              setItem({ ...item, status: "READY_FOR_REVIEW", error: null,
+                draft: { ...draft, edited_text: result.edited_text, chat: result.chat, ai_payload: result.ai_payload } });
+            }} onNotice={onNotice}/>
+        </> : <EmptyState icon="file" title="Черновика пока нет"/>}
+      </section>
     </div>
   </>;
 }

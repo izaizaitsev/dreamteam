@@ -2,18 +2,19 @@
 
 import { useState } from "react";
 import { post } from "@/lib/api";
-import type { DraftChatMessage } from "@/lib/types";
+import type { DraftChatMessage, DraftPayload } from "@/lib/types";
 import { formatDate } from "./ui";
 
 type Props = {
   draftId: string;
   text: string;
   savedText: string;
+  reviewRunId?: string;
   messages: DraftChatMessage[];
   editable: boolean;
   busy: boolean;
   onBusy: (busy: boolean) => void;
-  onUpdated: (text: string, messages: DraftChatMessage[]) => void;
+  onUpdated: (result: { edited_text: string; chat: DraftChatMessage[]; ai_payload: DraftPayload }) => void;
   onNotice: (text: string, error?: boolean) => void;
 };
 
@@ -25,10 +26,13 @@ export default function DraftChat(props: Props) {
     if (props.busy || !instruction.trim()) return;
     props.onBusy(true); setError("");
     try {
-      const result = await post<{ edited_text: string; chat: DraftChatMessage[] }>(
-        `/api/drafts/${props.draftId}/chat`, { instruction: instruction.trim(), text: props.text, base_text: props.savedText },
+      const result = await post<Parameters<Props["onUpdated"]>[0]>(
+        `/api/drafts/${props.draftId}/chat`, {
+          instruction: instruction.trim(), text: props.text, base_text: props.savedText,
+          base_review_run_id: props.reviewRunId,
+        },
       );
-      props.onUpdated(result.edited_text, result.chat);
+      props.onUpdated(result);
       setInstruction(""); props.onNotice("Черновик обновлён. Проверьте изменения перед одобрением.");
     } catch (cause) { setError((cause as Error).message); }
     finally { props.onBusy(false); }
@@ -45,7 +49,7 @@ export default function DraftChat(props: Props) {
     {props.editable && <form className="form-stack" onSubmit={event => void send(event)}>
       <label className="field-label" htmlFor="draft-instruction">Что нужно исправить?</label>
       <textarea id="draft-instruction" required maxLength={8000} rows={3} disabled={props.busy} value={instruction} onChange={event => setInstruction(event.target.value)} placeholder="Например: сократи ответ и сделай формулировки понятнее"/>
-      <p className="muted">Будет изменён текущий текст, включая ваши ручные правки.</p>
+      <p className="muted">AI учтёт текущий текст, ручные правки и историю уточнений, затем проверит новый ответ.</p>
       {error && <div className="alert alert-red" role="alert">{error}</div>}
       <button className="button button-primary" disabled={props.busy || !instruction.trim() || !props.text.trim()}>Исправить черновик</button>
     </form>}

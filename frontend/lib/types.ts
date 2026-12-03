@@ -26,7 +26,19 @@ export type SimilarCase = {
 
 export type GarantReference = { text: string; topic: number; source_quote: string };
 
+export type DraftQualityReview = {
+  status: "PASSED" | "NEEDS_REVISION" | "MANUAL_REQUIRED";
+  iteration: number;
+  total: number | null;
+  scores: Record<"legal_correctness" | "legal_citations" | "factual_accuracy" | "completeness" |
+    "structure_style" | "risk_safety", number> | null;
+  errors: string[];
+  recommendations: string[];
+};
+
 export type DraftPayload = {
+  quality_review?: DraftQualityReview;
+  review_run_id?: string;
   generation_instruction?: string;
   instruction_warning?: string | null;
   garant_references?: GarantReference[];
