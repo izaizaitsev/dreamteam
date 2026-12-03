@@ -2,7 +2,7 @@
 import json
 
 from ..repositories import database as s
-from .draft_agents import revise, run_cycle
+from .draft_agents import Progress, ignore_progress, revise, run_cycle
 from .draft_storage import ReviewError, check_base, guard_draft, pending_draft, record_versions, set_appeal_status
 from .processing import draft_evidence
 
@@ -14,7 +14,7 @@ def history(draft_id: str) -> list[dict]:
 
 async def update_draft(draft: dict, current_text: str, actor: str, *,
                        instruction: str | None = None, base_text: str | None = None,
-                       base_review_run_id: str | None = None) -> dict:
+                       base_review_run_id: str | None = None, progress: Progress = ignore_progress) -> dict:
     if not current_text.strip():
         raise ReviewError(400, "Введите непустой текст черновика")
     check_base(draft, base_text, base_review_run_id)
@@ -27,6 +27,7 @@ async def update_draft(draft: dict, current_text: str, actor: str, *,
     if instruction is None and draft["edited_text"] == current_text:
         return {"status": "saved", "edited_text": current_text, "quality_review": payload.get("quality_review")}
 
+    progress("context", None)
     evidence = draft_evidence(
         appeal, json.loads(appeal["raw_payload"]), s.latest(appeal_id, "context") or [],
         payload.get("templates", []), s.latest(appeal_id, "similar_cases") or [],
@@ -39,7 +40,7 @@ async def update_draft(draft: dict, current_text: str, actor: str, *,
         return await revise(evidence, current_text, instruction or "",
                             preserve_text=instruction is None)
 
-    versions = await run_cycle(first, evidence, fallback_text=current_text)
+    versions = await run_cycle(first, evidence, fallback_text=current_text, progress=progress)
     final = versions[-1]
     review = final["quality_review"]
     if "quality_review" not in payload:
@@ -52,6 +53,7 @@ async def update_draft(draft: dict, current_text: str, actor: str, *,
         *evidence["legal_sources"],
         *(source for source in (final["garant_report"] or {}).get("sources", []) if source["text"]),
     ]
+    progress("saving", len(versions))
     with s.db() as conn:
         guard_draft(conn, appeal_id, draft)
         conn.execute("UPDATE drafts SET edited_text=?,ai_payload=? WHERE id=?",
@@ -74,9 +76,9 @@ async def update_draft(draft: dict, current_text: str, actor: str, *,
 
 
 async def refine(draft_id: str, instruction: str, current_text: str, base_text: str, actor: str,
-                 base_review_run_id: str | None = None) -> dict:
+                 base_review_run_id: str | None = None, *, progress: Progress = ignore_progress) -> dict:
     if not instruction.strip():
         raise ReviewError(400, "Введите исправление")
     return await update_draft(pending_draft(draft_id), current_text, actor,
                               instruction=instruction.strip(), base_text=base_text,
-                              base_review_run_id=base_review_run_id)
+                              base_review_run_id=base_review_run_id, progress=progress)

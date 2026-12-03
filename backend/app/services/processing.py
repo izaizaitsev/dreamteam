@@ -7,7 +7,7 @@ from datetime import datetime
 from .. import ai
 from ..repositories import database as s
 from ..core.settings import settings
-from .draft_agents import cycle_deadline, mask, run_cycle
+from .draft_agents import Progress, cycle_deadline, ignore_progress, mask, run_cycle
 from .draft_prompt import DRAFT_PROMPT, PROMPT_VERSION
 from .draft_storage import (LATEST_DRAFT, ReviewError, clarification_history, guard_draft,
                             record_versions, set_appeal_status)
@@ -123,7 +123,9 @@ def draft_evidence(row: dict, raw: dict, context: list[dict], templates: list[di
     }
 
 
-async def generate_draft(appeal_id: str, instruction: str, expected: dict | None, deadline: float) -> dict:
+async def generate_draft(appeal_id: str, instruction: str, expected: dict | None, deadline: float,
+                         progress: Progress = ignore_progress) -> dict:
+    progress("context", None)
     row = appeal(appeal_id)
     context = load_context(appeal_id, track_status=False)
     examples = (s.latest(appeal_id, "similar_cases") or [])[:5]
@@ -159,7 +161,7 @@ async def generate_draft(appeal_id: str, instruction: str, expected: dict | None
             *data["missing_information"], *(item["key"] for item in context if item["status"] != "available")]))
         return {**data, "generator_prompt_version": PROMPT_VERSION, "generation_usage": usage}
 
-    versions = await run_cycle(first, evidence, deadline=deadline)
+    versions = await run_cycle(first, evidence, deadline=deadline, progress=progress)
     run_id = s.uid()
     data = {**versions[0], **versions[-1], "review_run_id": run_id,
             "templates": templates, "generation_instruction": instruction}
@@ -168,6 +170,7 @@ async def generate_draft(appeal_id: str, instruction: str, expected: dict | None
     data["legal_sources"] = [*evidence["legal_sources"],
                              *[source for source in (data["garant_report"] or {}).get("sources", []) if source["text"]]]
     draft_id = s.uid()
+    progress("saving", len(versions))
     with s.db() as conn:
         guard_draft(conn, appeal_id, expected)
         conn.execute("""INSERT INTO drafts (id,appeal_id,ai_payload,edited_text,status,created_at)
@@ -186,16 +189,17 @@ async def generate_draft(appeal_id: str, instruction: str, expected: dict | None
     return {"draft_id": draft_id, **data}
 
 
-async def create_draft(appeal_id: str, instruction: str = ""):
+async def create_draft(appeal_id: str, instruction: str = "", *, progress: Progress = ignore_progress):
     row = appeal(appeal_id)
     if row["status"] == "RESOLVED":
         raise ReviewError(409, "Обращение уже закрыто")
     expected = s.one(LATEST_DRAFT, (appeal_id,))
     deadline = cycle_deadline()
     try:
+        progress("retrieval", None)
         async with asyncio.timeout_at(deadline):
             await search(appeal_id, track_status=False)
-        return await generate_draft(appeal_id, instruction, expected, deadline)
+        return await generate_draft(appeal_id, instruction, expected, deadline, progress)
     except ReviewError:
         raise
     except Exception as exc:

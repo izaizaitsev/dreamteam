@@ -1,4 +1,5 @@
 """End-to-end workflow with local AI adapters replaced by deterministic fakes."""
+import asyncio
 import unittest
 import json
 import ssl
@@ -9,7 +10,9 @@ import httpx
 from docx import Document
 
 from fastapi.testclient import TestClient
+from fastapi import Request
 from app import ai
+from app.api.draft_progress import draft_response
 from app.main import app
 from app.core.settings import settings
 from app.integrations.credentials import gigachat_key
@@ -119,9 +122,20 @@ class WorkflowTest(unittest.TestCase):
 
         with patch.object(ai.gigachat, "structured", side_effect=model) as llm, \
              patch("app.services.legal_research.collect", new_callable=AsyncMock, return_value=None) as garant:
-            response = self.client.post(f"/api/appeals/{appeal_id}/generate-draft")
+            response = self.client.post(f"/api/appeals/{appeal_id}/generate-draft",
+                                        headers={"Accept": "application/x-ndjson"})
         self.assertEqual(response.status_code, 200, response.text)
-        draft = response.json()
+        self.assertIn("application/x-ndjson", response.headers["Content-Type"])
+        events = [json.loads(line) for line in response.text.splitlines()]
+        phases = [(event["stage"], event["iteration"]) for event in events[:-1]]
+        self.assertEqual(phases, [
+            ("retrieval", None), ("context", None), ("generating", 1), ("sources", 1), ("reviewing", 1),
+            ("correcting", 2), ("sources", 2), ("reviewing", 2),
+            ("correcting", 3), ("sources", 3), ("reviewing", 3),
+            ("correcting", 4), ("sources", 4), ("reviewing", 4), ("saving", 4),
+        ])
+        self.assertEqual(events[-1]["type"], "result")
+        draft = events[-1]["data"]
         self.assertEqual(draft["quality_review"]["status"], "MANUAL_REQUIRED")
         self.assertEqual(draft["quality_review"]["iteration"], 4)
         self.assertEqual(draft["quality_review"]["total"], 11)
@@ -161,11 +175,20 @@ class WorkflowTest(unittest.TestCase):
                           (s.uid(), first_draft_id, item["role"], item["content"], "Первый ответ", s.now()))
             draft_id = self.client.post(route).json()["draft_id"]
             path = f"/api/drafts/{draft_id}"
+            headers = {"Accept": "application/x-ndjson"}
+            invalid = self.client.post(f"{path}/chat", headers=headers, json={
+                "base_text": "Устаревший текст", "text": "Первый ответ", "instruction": "Новые данные",
+            })
+            self.assertEqual(json.loads(invalid.text)["status"], 409)
             chatbot = self.client.post(f"{path}/chat", json={
                 "base_text": "Первый ответ", "text": "Первый ответ", "instruction": "Новые данные",
-            })
+            }, headers=headers)
             self.assertEqual(chatbot.status_code, 200, chatbot.text)
-            self.assertEqual(chatbot.json()["quality_review"]["total"], 12)
+            chat_events = [json.loads(line) for line in chatbot.text.splitlines()]
+            self.assertEqual([event["stage"] for event in chat_events[:-1]],
+                             ["context", "generating", "sources", "reviewing", "saving"])
+            chat_result = chat_events[-1]["data"]
+            self.assertEqual(chat_result["quality_review"]["total"], 12)
             submitted = self.client.post(f"{path}/approve", json={
                 "actor": "Юрист", "text": "Правка сотрудника", "base_text": "Ответ после уточнения",
             })
@@ -180,7 +203,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(stale.status_code, 409)
         stale_review = self.client.post(f"{path}/approve", json={
             "actor": "Юрист", "base_text": "Правка сотрудника",
-            "base_review_run_id": chatbot.json()["ai_payload"]["review_run_id"],
+            "base_review_run_id": chat_result["ai_payload"]["review_run_id"],
         })
         self.assertEqual(stale_review.status_code, 409)
         confirmed = self.client.post(f"{path}/approve", json={
@@ -519,6 +542,30 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(len(examples), 2)
         self.assertEqual(self.client.post("/api/import/appeals", json=examples).json()["created"], 2)
         self.assertIn("DreamTeam", Path("frontend/app/layout.tsx").read_text(encoding="utf-8"))
+
+
+class DraftProgressTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stage_is_available_before_generation_finishes(self):
+        ready = asyncio.Event()
+
+        async def work(progress):
+            progress("generating", 1)
+            await ready.wait()
+            return {"full_text": "Ответ"}
+
+        request = Request({"type": "http", "headers": [(b"accept", b"application/x-ndjson")]})
+        response = await draft_response(request, work)
+        events = response.body_iterator
+        try:
+            self.assertEqual(json.loads(await asyncio.wait_for(anext(events), timeout=2)), {
+                "type": "progress", "stage": "generating", "iteration": 1,
+            })
+            ready.set()
+            self.assertEqual(json.loads(await asyncio.wait_for(anext(events), timeout=2)), {
+                "type": "result", "data": {"full_text": "Ответ"},
+            })
+        finally:
+            await events.aclose()
 
 
 if __name__ == "__main__":

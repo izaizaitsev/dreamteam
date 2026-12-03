@@ -26,6 +26,11 @@ export type SimilarCase = {
 
 export type GarantReference = { text: string; topic: number; source_quote: string };
 
+export type DraftProgress = {
+  stage: "retrieval" | "context" | "generating" | "correcting" | "sources" | "reviewing" | "saving";
+  iteration: number | null;
+};
+
 export type DraftQualityReview = {
   status: "PASSED" | "NEEDS_REVISION" | "MANUAL_REQUIRED";
   iteration: number;

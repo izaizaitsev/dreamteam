@@ -1,8 +1,9 @@
 """Draft review HTTP endpoints."""
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from .dependencies import ai_failure, appeal_editor, auth, lawyer
+from .draft_progress import draft_response
 from ..services import draft_chat, review
 from ..services.draft_storage import ReviewError, check_base, pending_draft
 
@@ -32,14 +33,16 @@ class ChatInput(DraftVersionInput):
 
 
 @router.post("/api/drafts/{draft_id}/chat", dependencies=[Depends(appeal_editor)])
-async def chat(draft_id: str, body: ChatInput, role: str = Depends(auth)):
-    try:
-        return await draft_chat.refine(draft_id, body.instruction, body.text, body.base_text, role,
-                                       body.base_review_run_id)
-    except ReviewError as exc:
-        translate(exc)
-    except Exception as exc:
-        ai_failure(exc)
+async def chat(draft_id: str, body: ChatInput, request: Request, role: str = Depends(auth)):
+    async def work(progress):
+        try:
+            return await draft_chat.refine(draft_id, body.instruction, body.text, body.base_text, role,
+                                           body.base_review_run_id, progress=progress)
+        except ReviewError as exc:
+            translate(exc)
+        except Exception as exc:
+            ai_failure(exc)
+    return await draft_response(request, work)
 
 
 def translate(exc: ReviewError):
@@ -47,12 +50,15 @@ def translate(exc: ReviewError):
 
 
 @router.put("/api/drafts/{draft_id}", dependencies=[Depends(appeal_editor)])
-async def edit_draft(draft_id: str, body: DraftEdit):
-    try:
-        return await draft_chat.update_draft(pending_draft(draft_id), body.text, body.actor,
-                                             base_text=body.base_text, base_review_run_id=body.base_review_run_id)
-    except ReviewError as exc:
-        translate(exc)
+async def edit_draft(draft_id: str, body: DraftEdit, request: Request):
+    async def work(progress):
+        try:
+            return await draft_chat.update_draft(pending_draft(draft_id), body.text, body.actor,
+                                                 base_text=body.base_text, base_review_run_id=body.base_review_run_id,
+                                                 progress=progress)
+        except ReviewError as exc:
+            translate(exc)
+    return await draft_response(request, work)
 
 
 async def finalize(draft_id: str, body: Review, state: str):

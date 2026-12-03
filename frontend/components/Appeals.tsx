@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { download, post, put, request } from "@/lib/api";
-import type { AppealDetail, AppealRow, Draft, DraftPayload } from "@/lib/types";
+import { download, draftRequest, post, request } from "@/lib/api";
+import type { AppealDetail, AppealRow, Draft, DraftPayload, DraftProgress as Progress } from "@/lib/types";
 import { Badge, EmptyState, formatDate, Icon, statusTone } from "./ui";
 import DraftChat from "./DraftChat";
+import { DraftProgress } from "./DraftProgress";
 import { DraftQuality } from "./DraftQuality";
 
 type Props = { selected: string | null; onSelect: (id: string | null) => void; canReview: boolean; onNotice: (text: string, error?: boolean) => void };
@@ -99,6 +100,7 @@ function draftPayload(draft?: Draft | null): DraftPayload | null {
 function AppealCard({ id, onSelect, canReview, onNotice }: Props & { id: string }) {
   const [item, setItem] = useState<AppealDetail | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
   const [actor, setActor] = useState("");
   const [editedText, setEditedText] = useState("");
   const [instruction, setInstruction] = useState("");
@@ -117,9 +119,10 @@ function AppealCard({ id, onSelect, canReview, onNotice }: Props & { id: string 
   }, [load, onNotice]);
   async function run(label: string, task: () => Promise<unknown>, refresh = true) {
     setBusy(label);
+    setProgress(null);
     try { await task(); if (refresh) await load(); onNotice(`${label}: готово`); }
     catch (error) { onNotice((error as Error).message, true); }
-    finally { setBusy(null); }
+    finally { setBusy(null); setProgress(null); }
   }
   function reviewer() {
     const value = actor.trim();
@@ -183,7 +186,8 @@ function AppealCard({ id, onSelect, canReview, onNotice }: Props & { id: string 
           </div>
           <form className="form-stack" onSubmit={event => {
             event.preventDefault();
-            void run("Создание черновика", () => post(`/api/appeals/${id}/generate-draft`, { instruction }));
+            void run("Создание черновика", () => draftRequest(
+              `/api/appeals/${id}/generate-draft`, "POST", { instruction }, setProgress));
           }}>
             <div className="field-group">
               <label htmlFor="generation-instruction">Инструкция к ответу (необязательно)</label>
@@ -194,6 +198,7 @@ function AppealCard({ id, onSelect, canReview, onNotice }: Props & { id: string 
             <button className="button button-primary" type="submit" disabled={!!busy}>
               <Icon name="spark"/>{busy === "Создание черновика" ? "Генерация и проверка…" : "Создать черновик"}
             </button>
+            {busy === "Создание черновика" && <DraftProgress progress={progress}/>}
           </form>
         </section>}
       </div>
@@ -207,34 +212,40 @@ function AppealCard({ id, onSelect, canReview, onNotice }: Props & { id: string 
           {payload.template_code && <div className="template-note">
             <Icon name="layers" size={16}/>Заполнен шаблон {payload.template_code} · версия {payload.template_version}
           </div>}
-          <DraftQuality review={payload.quality_review} dirty={dirty} checking={checkingDraft}/>
-          {!dirty && !checkingDraft && payload.garant_report === null &&
-            <p className="muted">Подтверждённые источники Гаранта для этой версии отсутствуют.</p>}
-          <label className="field-label" htmlFor="draft-text">Текст ответа</label>
-          <textarea id="draft-text" className="draft-editor" readOnly={!canEdit || !!busy}
-            value={editedText} onChange={event => setEditedText(event.target.value)}/>
-          {canEdit && <>
-            {canReview && dirty && <p className="muted">Сохраните изменения и проверьте результат перед согласованием.</p>}
-            <div className="review-controls">
-              <input value={actor} onChange={event => setActor(event.target.value)}
-                placeholder="Имя проверяющего" aria-label="Имя проверяющего"/>
-              <button className="button button-secondary" disabled={!!busy || !dirty || !editedText.trim()}
-                onClick={() => void run("Проверка правок", () => put(`/api/drafts/${draft.id}`, {
-                  actor: reviewer(), text: editedText, base_text: draft.edited_text,
-                  base_review_run_id: payload.review_run_id,
-                }))}>Сохранить и проверить</button>
-              {canReview && <>
-                <button className="button button-primary" disabled={!!busy || dirty}
-                  onClick={() => void run("Одобрение", () => post(`/api/drafts/${draft.id}/approve`, {
-                    actor: reviewer(), base_text: draft.edited_text, base_review_run_id: payload.review_run_id,
-                  }))}>Одобрить</button>
-                <button className="button button-danger" disabled={!!busy || dirty}
-                  onClick={() => void run("Отклонение", () => post(`/api/drafts/${draft.id}/reject`, {
-                    actor: reviewer(), base_text: draft.edited_text, base_review_run_id: payload.review_run_id,
-                  }))}>Отклонить</button>
-              </>}
-            </div>
-          </>}
+          <DraftChat key={draft.id} draftId={draft.id} text={editedText} savedText={draft.edited_text}
+            reviewRunId={payload.review_run_id} messages={draft.chat || []} editable={canEdit && canRun}
+            busy={!!busy} progress={busy === "Создание черновика" ? null : progress}
+            onTextChange={setEditedText} onProgress={setProgress}
+            onBusy={value => { setProgress(null); setBusy(value ? "Исправление черновика" : null); }}
+            onUpdated={result => {
+              setEditedText(result.edited_text);
+              setItem({ ...item, status: "READY_FOR_REVIEW", error: null,
+                draft: { ...draft, edited_text: result.edited_text, chat: result.chat, ai_payload: result.ai_payload } });
+            }} onNotice={onNotice}
+            actions={canEdit && <>
+              {canReview && dirty && <p className="muted">Сохраните изменения и проверьте результат перед согласованием.</p>}
+              <div className="review-controls">
+                <input value={actor} onChange={event => setActor(event.target.value)}
+                  placeholder="Имя проверяющего" aria-label="Имя проверяющего"/>
+                <button className="button button-secondary" disabled={!!busy || !dirty || !editedText.trim()}
+                  onClick={() => void run("Проверка правок", () => draftRequest(`/api/drafts/${draft.id}`, "PUT", {
+                    actor: reviewer(), text: editedText, base_text: draft.edited_text,
+                    base_review_run_id: payload.review_run_id,
+                  }, setProgress))}>Сохранить и проверить</button>
+                {canReview && <>
+                  <button className="button button-primary" disabled={!!busy || dirty}
+                    onClick={() => void run("Одобрение", () => post(`/api/drafts/${draft.id}/approve`, {
+                      actor: reviewer(), base_text: draft.edited_text, base_review_run_id: payload.review_run_id,
+                    }))}>Одобрить</button>
+                  <button className="button button-danger" disabled={!!busy || dirty}
+                    onClick={() => void run("Отклонение", () => post(`/api/drafts/${draft.id}/reject`, {
+                      actor: reviewer(), base_text: draft.edited_text, base_review_run_id: payload.review_run_id,
+                    }))}>Отклонить</button>
+                </>}
+              </div>
+            </>}/>
+          {!checkingDraft && <DraftQuality review={payload.quality_review} dirty={dirty}
+            hideGarant={payload.garant_report === null}/>}
           {draft.status === "APPROVED" && <div className="resolved-box">
             <div><strong>{canRun ? "Ответ одобрен" : "Обращение решено"}</strong>
               <p>{!canRun ? "Ответ сохранён в базе решённых кейсов." :
@@ -260,15 +271,6 @@ function AppealCard({ id, onSelect, canReview, onNotice }: Props & { id: string 
               </button>
             </div>}
           </div>}
-          <DraftChat key={draft.id} draftId={draft.id} text={editedText} savedText={draft.edited_text}
-            reviewRunId={payload.review_run_id}
-            messages={draft.chat || []} editable={canEdit && canRun} busy={!!busy}
-            onBusy={value => setBusy(value ? "Исправление черновика" : null)}
-            onUpdated={result => {
-              setEditedText(result.edited_text);
-              setItem({ ...item, status: "READY_FOR_REVIEW", error: null,
-                draft: { ...draft, edited_text: result.edited_text, chat: result.chat, ai_payload: result.ai_payload } });
-            }} onNotice={onNotice}/>
         </> : <EmptyState icon="file" title="Черновика пока нет"/>}
       </section>
     </div>

@@ -75,14 +75,18 @@ class DraftVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         candidate = {"full_text": "Срок установлен ст. 161 ЖК РФ.", "legal_claims": []}
         rating = ReviewerResponse(scores=dict.fromkeys(ReviewScores.model_fields, 2), total=12,
-                                  errors=[], recommendations=[], legal_claims=[], references=[])
+                                  errors=["Срок не подтверждён Гарантом.", "Нет даты начала срока."],
+                                  recommendations=["Проверьте дату начала срока."], legal_claims=[], references=[])
         with patch("app.services.legal_research.collect", new_callable=AsyncMock, return_value=None), \
-             patch("app.ai.gigachat.structured", new_callable=AsyncMock, return_value=(rating, {})):
+             patch("app.ai.gigachat.structured", new_callable=AsyncMock, return_value=(rating, {})) as model:
             review = await assess(candidate, {}, 1)
 
         self.assertEqual(review["status"], "NEEDS_REVISION")
         self.assertEqual(review["scores"]["legal_citations"], 1)
         self.assertEqual(candidate["garant_references"], [])
+        self.assertIsNone(candidate["garant_report"])
+        self.assertFalse(model.await_args.args[2]["garant_enabled"])
+        self.assertEqual(review["errors"], ["Нет даты начала срока."])
 
 
 class LimitsTests(unittest.IsolatedAsyncioTestCase):

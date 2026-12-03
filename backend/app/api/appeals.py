@@ -1,6 +1,6 @@
 """Appeals API routes."""
 import json
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, ValidationError
 from ..services import processing as p
 from ..services.draft_storage import LATEST_DRAFT, ReviewError, lock_appeal, set_appeal_status
@@ -8,6 +8,7 @@ from ..repositories import database as s
 from ..services.importers import AppealImportDTO, insert_appeal
 from ..services.indexing import index_case
 from .dependencies import Identity, ai_failure, appeal_editor, auth, fail, identity, lawyer, workspace_user
+from .draft_progress import draft_response
 
 router = APIRouter()
 
@@ -92,13 +93,15 @@ class DraftGenerationInput(BaseModel):
 
 
 @router.post("/api/appeals/{appeal_id}/generate-draft", dependencies=[Depends(appeal_editor)])
-async def generate(appeal_id: str, body: DraftGenerationInput | None = None):
-    try:
-        return await p.create_draft(appeal_id, body.instruction.strip() if body else "")
-    except ReviewError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from exc
-    except Exception as exc:
-        ai_failure(exc)
+async def generate(appeal_id: str, request: Request, body: DraftGenerationInput | None = None):
+    async def work(progress):
+        try:
+            return await p.create_draft(appeal_id, body.instruction.strip() if body else "", progress=progress)
+        except ReviewError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from exc
+        except Exception as exc:
+            ai_failure(exc)
+    return await draft_response(request, work)
 
 
 
