@@ -8,7 +8,7 @@ from contextlib import suppress
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from ..services.draft_agents import Progress, ignore_progress
+from ..services.draft_agents import MAX_REVIEW_ITERATIONS, Progress, ignore_progress
 
 
 MEDIA_TYPE = "application/x-ndjson"
@@ -23,7 +23,8 @@ async def draft_response(request: Request, work: Callable[[Progress], Awaitable[
         queue: asyncio.Queue[dict] = asyncio.Queue()
 
         def progress(stage: str, iteration: int | None):
-            queue.put_nowait({"type": "progress", "stage": stage, "iteration": iteration})
+            queue.put_nowait({"type": "progress", "stage": stage, "iteration": iteration,
+                              "max_iterations": MAX_REVIEW_ITERATIONS})
 
         async def produce():
             try:

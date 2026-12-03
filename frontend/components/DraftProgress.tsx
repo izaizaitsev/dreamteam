@@ -14,6 +14,7 @@ export function DraftProgress({ progress }: { progress: Progress | null }) {
   return <div className="draft-progress" role="status">
     <span className="draft-progress-dot" aria-hidden="true"/>
     <span>{progress ? labels[progress.stage] : "Начинаем подготовку ответа"}</span>
-    {progress?.iteration && <small>Итерация {progress.iteration} из 4</small>}
+    {progress?.iteration && <small>Итерация {progress.iteration}
+      {progress.max_iterations && ` из ${progress.max_iterations}`}</small>}
   </div>;
 }

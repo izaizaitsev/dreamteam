@@ -11,6 +11,8 @@ from .core.settings import settings as app_settings
 async def lifespan(app: FastAPI):
     if not 1 <= app_settings.draft_review_timeout_seconds <= 780:
         raise RuntimeError("DRAFT_REVIEW_TIMEOUT_SECONDS must be between 1 and 780")
+    if app_settings.draft_review_max_tokens <= 0:
+        raise RuntimeError("DRAFT_REVIEW_MAX_TOKENS must be positive")
     storage.init_db()
     init_sessions()
     yield

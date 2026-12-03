@@ -29,11 +29,13 @@ export type GarantReference = { text: string; topic: number; source_quote: strin
 export type DraftProgress = {
   stage: "retrieval" | "context" | "generating" | "correcting" | "sources" | "reviewing" | "saving";
   iteration: number | null;
+  max_iterations?: number;
 };
 
 export type DraftQualityReview = {
   status: "PASSED" | "NEEDS_REVISION" | "MANUAL_REQUIRED";
   iteration: number;
+  max_iterations?: number;
   total: number | null;
   scores: Record<"legal_correctness" | "legal_citations" | "factual_accuracy" | "completeness" |
     "structure_style" | "risk_safety", number> | null;

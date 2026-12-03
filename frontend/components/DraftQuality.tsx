@@ -33,7 +33,8 @@ export function DraftQuality({ review, dirty, hideGarant }: {
       <span role="status"><Badge tone={currentReview?.status === "PASSED" ? "green" : "amber"}>{status}</Badge></span>
     </div>
     {currentReview && <>
-      <p>Итерация {currentReview.iteration} из 4 · Общая оценка {currentReview.total ?? "—"} / 12</p>
+      <p>Итерация {currentReview.iteration}{currentReview.max_iterations && ` из ${currentReview.max_iterations}`}
+        {" · "}Общая оценка {currentReview.total ?? "—"} / 12</p>
       <dl className="draft-quality-scores">
         {(Object.keys(criteria) as Array<keyof typeof criteria>).map(key =>
           <div key={key}><dt>{criteria[key]}</dt><dd>{scores?.[key] ?? "—"} / 2</dd></div>)}

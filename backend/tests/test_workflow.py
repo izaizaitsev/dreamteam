@@ -101,18 +101,17 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(saved["draft"]["edited_text"], "Ответ")
         self.assertEqual(saved["draft"]["ai_payload"]["generation_instruction"], instruction)
 
-    def test_three_corrections_each_get_independent_review_and_persist(self):
+    def test_two_review_iterations_end_in_manual_review_if_issues_remain(self):
         appeal_id = self.client.post("/api/appeals", json={"text": "Запрос о состоянии трубы"}).json()["id"]
-        revisions = iter(["Вторая версия", "Третья версия", "Четвёртая версия"])
         reviewed = []
 
-        async def model(schema, system, payload):
+        async def model(schema, system, payload, *, max_tokens=None):
             if schema is ai.Draft:
                 return ai.Draft(header={}, body="Первая версия", closing=None), {}
             if schema is DraftRevision:
                 self.assertEqual(payload["feedback"]["errors"], ["Нет ответа на вопрос о трубе"])
                 self.assertEqual(payload["feedback"]["recommendations"], ["Ответьте на вопрос о трубе"])
-                return DraftRevision(full_text=next(revisions), message="Ответ уточнён"), {}
+                return DraftRevision(full_text="Вторая версия", message="Ответ уточнён"), {}
             self.assertIs(schema, ReviewerResponse)
             self.assertNotIn("feedback", payload)
             self.assertNotIn("current_text", payload)
@@ -127,24 +126,24 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertIn("application/x-ndjson", response.headers["Content-Type"])
         events = [json.loads(line) for line in response.text.splitlines()]
+        self.assertTrue(all(event["max_iterations"] == 2 for event in events[:-1]))
         phases = [(event["stage"], event["iteration"]) for event in events[:-1]]
         self.assertEqual(phases, [
             ("retrieval", None), ("context", None), ("generating", 1), ("sources", 1), ("reviewing", 1),
-            ("correcting", 2), ("sources", 2), ("reviewing", 2),
-            ("correcting", 3), ("sources", 3), ("reviewing", 3),
-            ("correcting", 4), ("sources", 4), ("reviewing", 4), ("saving", 4),
+            ("correcting", 2), ("sources", 2), ("reviewing", 2), ("saving", 2),
         ])
         self.assertEqual(events[-1]["type"], "result")
         draft = events[-1]["data"]
         self.assertEqual(draft["quality_review"]["status"], "MANUAL_REQUIRED")
-        self.assertEqual(draft["quality_review"]["iteration"], 4)
+        self.assertEqual(draft["quality_review"]["iteration"], 2)
+        self.assertEqual(draft["quality_review"]["max_iterations"], 2)
         self.assertEqual(draft["quality_review"]["total"], 11)
-        self.assertEqual(llm.await_count, 8)
+        self.assertEqual(llm.await_count, 4)
         self.assertEqual([call.args[0] for call in garant.await_args_list], reviewed)
         versions = s.all_rows("SELECT * FROM draft_versions WHERE draft_id=? ORDER BY iteration", (draft["draft_id"],))
         self.assertEqual([row["answer"] for row in versions], reviewed)
         self.assertEqual([json.loads(row["assessment"])["status"] for row in versions],
-                         ["NEEDS_REVISION", "NEEDS_REVISION", "NEEDS_REVISION", "MANUAL_REQUIRED"])
+                         ["NEEDS_REVISION", "MANUAL_REQUIRED"])
         self.assertEqual(self.client.get(f"/api/appeals/{appeal_id}/draft").json()["status"], "PENDING")
 
     def test_fresh_review_after_chat_and_edited_approval_request(self):
@@ -152,7 +151,7 @@ class WorkflowTest(unittest.TestCase):
         route = f"/api/appeals/{appeal_id}/generate-draft"
         older_history = [{"role": "user", "content": f"Уточнение {index}"} for index in range(14)]
 
-        async def model(schema, system, payload):
+        async def model(schema, system, payload, *, max_tokens=None):
             if schema is ai.Draft:
                 return ai.Draft(header={}, body="Первый ответ", closing=None), {}
             if schema is DraftRevision:
@@ -242,7 +241,7 @@ class WorkflowTest(unittest.TestCase):
 
         draft_id = first["draft_id"]
 
-        async def concurrent_update(schema, system, payload):
+        async def concurrent_update(schema, system, payload, *, max_tokens=None):
             if schema is DraftRevision:
                 return DraftRevision(full_text="Устаревшая правка", message="Исправлено"), {}
             s.execute("UPDATE drafts SET edited_text=? WHERE id=?", ("Другая вкладка сохранила правку", draft_id))
@@ -302,7 +301,7 @@ class WorkflowTest(unittest.TestCase):
         appeal_id = self.client.get("/api/appeals").json()[0]["id"]
         templates = [{"id": template_id, "name": "Новый заголовок", "body": body}]
 
-        async def fake_structured(schema, system, payload):
+        async def fake_structured(schema, system, payload, *, max_tokens=None):
             self.assertEqual(payload["templates"], templates)
             if schema is ReviewerResponse:
                 return rating(), {}
@@ -393,7 +392,7 @@ class WorkflowTest(unittest.TestCase):
         async def fake_retrieve(vector):
             return []
 
-        async def fake_complete(schema, system, payload):
+        async def fake_complete(schema, system, payload, *, max_tokens=None):
             if schema is ReviewerResponse:
                 return rating(), {}
             if schema is DraftRevision:
@@ -558,7 +557,7 @@ class DraftProgressTests(unittest.IsolatedAsyncioTestCase):
         events = response.body_iterator
         try:
             self.assertEqual(json.loads(await asyncio.wait_for(anext(events), timeout=2)), {
-                "type": "progress", "stage": "generating", "iteration": 1,
+                "type": "progress", "stage": "generating", "iteration": 1, "max_iterations": 2,
             })
             ready.set()
             self.assertEqual(json.loads(await asyncio.wait_for(anext(events), timeout=2)), {

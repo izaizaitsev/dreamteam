@@ -127,19 +127,20 @@ class GigaChatClient:
                         request_id, response.status_code, (time.perf_counter() - started) * 1000)
             return self.token
 
-    async def complete(self, messages: list[dict]) -> dict:
+    async def complete(self, messages: list[dict], *, max_tokens: int | None = None) -> dict:
         # Serialize generation and chat within this backend process, independently of OAuth.
         async with self.completion_lock:
-            return await self._complete(messages)
+            return await self._complete(messages, max_tokens=max_tokens)
 
     @property
     def model(self):
         return public_profile()["model"]
 
-    async def _complete(self, messages: list[dict]) -> dict:
+    async def _complete(self, messages: list[dict], *, max_tokens: int | None = None) -> dict:
         config = profile()
         cloud = config["provider"] == "cloudru"
         model = CLOUD_MODEL if cloud else settings.gigachat_model
+        output_limit = max_tokens if max_tokens is not None else 2500 if cloud else None
         url = CLOUD_URL if cloud else settings.gigachat_url
         api_key = cloud_key(config) if cloud else None
         if cloud and not api_key:
@@ -152,13 +153,14 @@ class GigaChatClient:
         async with httpx.AsyncClient(timeout=90, verify=verify) as client:
             for attempt in range(4):
                 started = time.perf_counter()
-                logger.info("GigaChat request: model=%s attempt=%d", model, attempt + 1)
+                logger.info("GigaChat request: model=%s attempt=%d max_tokens=%s", model, attempt + 1, output_limit)
                 try:
                     token = api_key if cloud else await self.access_token(force=attempt > 0 and previous_status == 401)
                     response = await client.post(url.rstrip("/") + "/chat/completions",
                         headers={"Authorization": "Bearer " + token},
                         json={"model": model, "messages": messages, "temperature": 0.1,
-                              **({"max_tokens": 2500, "presence_penalty": 0} if cloud else {})})
+                              **({"presence_penalty": 0} if cloud else {}),
+                              **({"max_tokens": output_limit} if output_limit is not None else {})})
                 except Exception as exc:
                     status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
                     logger.error("GigaChat failed: model=%s attempt=%d status=%s error=%s elapsed_ms=%.0f",
@@ -195,17 +197,27 @@ class GigaChatClient:
                                  type(exc).__name__, (time.perf_counter() - started) * 1000)
                     raise
                 usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-                logger.info("GigaChat response: model=%s attempt=%d status=%d total_tokens=%s elapsed_ms=%.0f",
+                logger.info("GigaChat response: model=%s attempt=%d status=%d total_tokens=%s completion_tokens=%s elapsed_ms=%.0f",
                             model, attempt + 1, response.status_code,
-                            usage.get("total_tokens"), (time.perf_counter() - started) * 1000)
+                            usage.get("total_tokens"), usage.get("completion_tokens"),
+                            (time.perf_counter() - started) * 1000)
                 return data
         raise RuntimeError("GigaChat не ответил после повторов")
 
-    async def structured(self, schema: type[BaseModel], system: str, payload: dict) -> tuple[BaseModel, dict]:
+    async def structured(self, schema: type[BaseModel], system: str, payload: dict, *,
+                         max_tokens: int | None = None) -> tuple[BaseModel, dict]:
         messages = [{"role": "system", "content": system + "\nВерни только валидный JSON без Markdown."},
                     {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
         for attempt in range(2):
-            raw = await self.complete(messages)
+            try:
+                raw = await self.complete(messages, max_tokens=max_tokens)
+            except httpx.HTTPStatusError as exc:
+                if (max_tokens is None or exc.response.status_code not in {400, 422} or
+                        "max_tokens" not in exc.response.text.lower()):
+                    raise
+                logger.warning("GigaChat rejected max_tokens=%s; retrying with the provider default", max_tokens)
+                max_tokens = None
+                raw = await self.complete(messages)
             content = None
             finish_reason = None
             try:
@@ -232,14 +244,21 @@ class GigaChatClient:
                                detail, finish_reason, len(content) if isinstance(content, str) else 0)
                 if attempt:
                     raise RuntimeError("GigaChat не вернул ответ нужной структуры: " + detail) from exc
-                if isinstance(content, str) and content:
+                truncated = finish_reason in {"length", "max_tokens"}
+                retry = (
+                    "Ошибка проверки: " + detail + ". "
+                    "Верни только один завершённый JSON-объект по response_schema, без Markdown. "
+                    "Экранируй двойные кавычки внутри строк как \\\" и переводы строк как \\n. "
+                    "Сохрани все обязательные поля и типы из response_schema. "
+                    "Если переданы header_schema и header_values, соблюдай их."
+                )
+                if truncated:
+                    retry = "Сформируй ответ заново. Сделай JSON компактным, убери повторы. " + retry
+                if not truncated and isinstance(content, str) and content:
                     messages.append({"role": "assistant", "content": content})
-                messages.append({"role": "user", "content":
-                                 "Исправь ответ. Ошибка проверки: " + detail + ". "
-                                 "Верни только один завершённый JSON-объект по response_schema, без Markdown. "
-                                 "Экранируй двойные кавычки внутри строк как \\\" и переводы строк как \\n. "
-                                 "Сохрани все обязательные поля и типы из response_schema. "
-                                 "Если переданы header_schema и header_values, соблюдай их."})
+                    messages.append({"role": "user", "content": retry})
+                else:
+                    messages[0] = {"role": "system", "content": messages[0]["content"] + "\n" + retry}
         raise RuntimeError("Недоступный ответ модели")
 
 

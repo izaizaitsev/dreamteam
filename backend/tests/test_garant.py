@@ -45,8 +45,9 @@ class DraftVerificationTests(unittest.IsolatedAsyncioTestCase):
         answer = f"{supported} {unsupported}"
         report = {"sources": [{"topic": 1, "text": "Exact language in current law."}], "warnings": []}
 
-        async def model(schema, system, payload):
+        async def model(schema, system, payload, *, max_tokens):
             self.assertIs(schema, ReviewerResponse)
+            self.assertEqual(max_tokens, settings.draft_review_max_tokens)
             self.assertEqual(payload["full_text"], answer)
             self.assertEqual(payload["garant_sources"], report["sources"])
             self.assertNotIn("feedback", payload)

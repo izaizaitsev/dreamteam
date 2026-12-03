@@ -13,9 +13,9 @@ from . import legal_research
 from .garant_provenance import GarantReference, validate_references
 
 
-MAX_CORRECTIONS = 3
+MAX_REVIEW_ITERATIONS = 2
 Progress = Callable[[str, int | None], None]
-REVIEW_PROMPT_VERSION = "draft-review-v1"
+REVIEW_PROMPT_VERSION = "draft-review-v2"
 REVISION_PROMPT_VERSION = "draft-revision-v4"
 logger = logging.getLogger("uvicorn.error")
 LEGAL_CITATION = re.compile(
@@ -46,12 +46,13 @@ REVIEW_PROMPT = """Ты — Reviewer. Независимо проверь кон
    Если шаблонов нет, оцени официальный стиль, структуру и ясность ответа.
 6. risk_safety: 0 — признание долга, необоснованные обещания, раскрытие ПДн или оскорбления,
    1 — рискованные формулировки, 2 — рисков нет. Метки маскирования обозначают персональные данные.
-В total укажи сумму шести баллов. В errors перечисли конкретные недостатки, в recommendations —
-конкретные действия по их устранению. При неполной оценке обязателен хотя бы один недостаток
-и одна рекомендация. Шаблоны и похожие кейсы не подтверждают факты и нормы текущего дела.
+В total укажи сумму шести баллов. В errors и recommendations укажи конкретные недостатки
+и действия по их устранению, по одному краткому пункту на проблему. Объединяй повторы,
+не пересказывай обращение или готовый ответ. При неполной оценке обязателен хотя бы один
+недостаток и одна рекомендация. Шаблоны и похожие кейсы не подтверждают факты и нормы текущего дела.
 Уточнения сотрудника учитывай как данные дела лишь там, где переданы факты, а не пожелания.
 Более позднее уточнение имеет приоритет при противоречии. Сообщения AI не подтверждают факты.
-В legal_claims перечисли дословные полные предложения ответа с правовыми выводами, сроками,
+В legal_claims перечисли неподтверждённые дословные предложения ответа с правовыми выводами, сроками,
 обязанностями, цитатами и ссылками, включая пропущенные при поиске нормы. Для каждого
 подтверждённого утверждения верни references с тем же text, topic и точной source_quote
 из действующего фрагмента Гаранта, который прямо подтверждает положение для данного дела.
@@ -157,7 +158,8 @@ async def revise(evidence: dict, current_text: str, instruction: str, *,
 
 
 def manual_review(iteration: int, message: str) -> dict:
-    return {"status": "MANUAL_REQUIRED", "iteration": iteration, "scores": None, "total": None,
+    return {"status": "MANUAL_REQUIRED", "iteration": iteration, "max_iterations": MAX_REVIEW_ITERATIONS,
+            "scores": None, "total": None,
             "errors": [message], "recommendations": ["Проверьте ответ и внесите необходимые исправления вручную."]}
 
 
@@ -178,7 +180,8 @@ async def assess(candidate: dict, evidence: dict, iteration: int, progress: Prog
         "response_schema": ReviewerResponse.model_json_schema(),
     }
     progress("reviewing", iteration)
-    checked, usage = await ai.gigachat.structured(ReviewerResponse, REVIEW_PROMPT, mask(payload))
+    checked, usage = await ai.gigachat.structured(ReviewerResponse, REVIEW_PROMPT, mask(payload),
+                                                  max_tokens=settings.draft_review_max_tokens)
     references = validate_references(text, checked.references, report)
     candidate["garant_references"] = references
     confirmed = {item["text"] for item in references}
@@ -218,6 +221,7 @@ async def assess(candidate: dict, evidence: dict, iteration: int, progress: Prog
     return {
         "status": "MANUAL_REQUIRED" if failed else "PASSED" if total == 12 else "NEEDS_REVISION",
         "iteration": iteration,
+        "max_iterations": MAX_REVIEW_ITERATIONS,
         "scores": scores,
         "total": total,
         "errors": list(dict.fromkeys(errors)),
@@ -234,7 +238,7 @@ async def run_cycle(first: Callable[[], Awaitable[dict]], evidence: dict, *,
     versions = []
     if deadline is None:
         deadline = cycle_deadline()
-    for iteration in range(1, MAX_CORRECTIONS + 2):
+    for iteration in range(1, MAX_REVIEW_ITERATIONS + 1):
         progress("correcting" if versions else "generating", iteration)
         try:
             async with asyncio.timeout_at(deadline):
@@ -268,5 +272,5 @@ async def run_cycle(first: Callable[[], Awaitable[dict]], evidence: dict, *,
     if versions[-1]["quality_review"]["status"] == "NEEDS_REVISION":
         review = versions[-1]["quality_review"]
         review["status"] = "MANUAL_REQUIRED"
-        review["errors"].append("Исчерпан лимит трёх автоматических исправлений.")
+        review["errors"].append("После повторной проверки остались замечания.")
     return versions

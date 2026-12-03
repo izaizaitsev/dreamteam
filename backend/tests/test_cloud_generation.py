@@ -9,6 +9,7 @@ import httpx
 from app.integrations import generation_profile as gp
 from app.integrations.gigachat import GigaChatClient
 from app.schemas.ai import Draft
+from app.services.draft_agents import ReviewerResponse, ReviewScores
 
 
 class CloudGenerationTests(unittest.IsolatedAsyncioTestCase):
@@ -60,3 +61,49 @@ class CloudGenerationTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(httpx.HTTPStatusError):
                 await GigaChatClient().complete([])
             oauth.assert_not_awaited()
+
+    async def test_reviewer_uses_larger_budget_and_retries_without_truncated_output(self):
+        requests = []
+        truncated = '{"errors":["OBSOLETE-PARTIAL'
+        review = ReviewerResponse(scores=dict.fromkeys(ReviewScores.model_fields, 2), total=12,
+                                  errors=[], recommendations=[], legal_claims=[], references=[])
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            content = truncated if len(requests) == 1 else review.model_dump_json()
+            return httpx.Response(200, json={"choices": [{
+                "finish_reason": "length" if len(requests) == 1 else "stop",
+                "message": {"content": content},
+            }]})
+
+        client = httpx.AsyncClient
+        with patch("app.integrations.gigachat.profile", return_value={"provider": "cloudru", "api_key": "test"}), \
+             patch("app.integrations.gigachat.httpx.AsyncClient",
+                   side_effect=lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs)):
+            parsed, _ = await GigaChatClient().structured(ReviewerResponse, "system", {}, max_tokens=4096)
+
+        self.assertEqual(parsed.total, 12)
+        self.assertEqual([request["max_tokens"] for request in requests], [4096, 4096])
+        self.assertEqual([message["role"] for message in requests[1]["messages"]], ["system", "user"])
+        self.assertNotIn(truncated, str(requests[1]["messages"]))
+        self.assertIn("Сформируй ответ заново", requests[1]["messages"][0]["content"])
+
+    async def test_reviewer_falls_back_if_provider_rejects_the_output_budget(self):
+        budgets = []
+        review = ReviewerResponse(scores=dict.fromkeys(ReviewScores.model_fields, 2), total=12,
+                                  errors=[], recommendations=[], legal_claims=[], references=[])
+
+        def respond(request):
+            budgets.append(json.loads(request.content)["max_tokens"])
+            if len(budgets) == 1:
+                return httpx.Response(400, json={"error": {"param": "max_tokens", "message": "max_tokens exceeds limit"}})
+            return httpx.Response(200, json={"choices": [{"message": {"content": review.model_dump_json()}}]})
+
+        client = httpx.AsyncClient
+        with patch("app.integrations.gigachat.profile", return_value={"provider": "cloudru", "api_key": "test"}), \
+             patch("app.integrations.gigachat.httpx.AsyncClient",
+                   side_effect=lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs)):
+            parsed, _ = await GigaChatClient().structured(ReviewerResponse, "system", {}, max_tokens=4096)
+
+        self.assertEqual(parsed.total, 12)
+        self.assertEqual(budgets, [4096, 2500])

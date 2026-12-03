@@ -36,7 +36,7 @@ class RateLimitTests(unittest.IsolatedAsyncioTestCase):
         client = GigaChatClient()
         active = 0
         maximum = 0
-        async def complete(messages):
+        async def complete(messages, *, max_tokens=None):
             nonlocal active, maximum
             active += 1
             maximum = max(maximum, active)
