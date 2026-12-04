@@ -15,7 +15,7 @@ from .garant_provenance import GarantReference, validate_references
 
 MAX_REVIEW_ITERATIONS = 2
 Progress = Callable[[str, int | None], None]
-REVIEW_PROMPT_VERSION = "draft-review-v2"
+REVIEW_PROMPT_VERSION = "draft-review-v3"
 REVISION_PROMPT_VERSION = "draft-revision-v4"
 logger = logging.getLogger("uvicorn.error")
 LEGAL_CITATION = re.compile(
@@ -56,6 +56,7 @@ REVIEW_PROMPT = """Ты — Reviewer. Независимо проверь кон
 обязанностями, цитатами и ссылками, включая пропущенные при поиске нормы. Для каждого
 подтверждённого утверждения верни references с тем же text, topic и точной source_quote
 из действующего фрагмента Гаранта, который прямо подтверждает положение для данного дела.
+Если подтверждённых ссылок нет, верни references: [].
 Материалы обращения, неполученные нормы и собственные знания не подтверждают ссылки.
 Если garant_enabled=false, не упоминай отключённый поиск и не включай замечания
 о непроверенности в Гаранте. Указывай конкретные правовые недостатки без ссылки
@@ -100,7 +101,7 @@ class ReviewerResponse(BaseModel):
     errors: list[str]
     recommendations: list[str]
     legal_claims: list[str]
-    references: list[GarantReference]
+    references: list[GarantReference] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def feedback_for_low_score(self):

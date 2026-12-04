@@ -7,6 +7,7 @@ import time
 import uuid
 import random
 import math
+import re
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 import certifi
@@ -18,6 +19,22 @@ from .generation_profile import profile, cloud_key, CLOUD_MODEL, CLOUD_URL, publ
 
 logger = logging.getLogger("uvicorn.error")
 
+JSON_TAIL = re.compile(r"(?:[}\],;]\s*)*(?:```\s*)?")
+
+
+def decode_model_json(text: str, *, strict: bool = True):
+    try:
+        return json.loads(text, strict=strict)
+    except json.JSONDecodeError as exc:
+        # Extra data starts after a complete JSON value. Discard only closing
+        # punctuation or a fence, never another value or explanatory text.
+        if exc.msg != "Extra data" or not JSON_TAIL.fullmatch(text[exc.pos:]):
+            raise
+        value = json.loads(text[:exc.pos], strict=strict)
+        logger.info("GigaChat JSON normalized: reason=trailing_delimiter")
+        return value
+
+
 def parse_model_json(content: str) -> dict:
     """Accept a JSON object, optionally inside a single Markdown code block."""
     if not isinstance(content, str) or not content.strip():
@@ -28,13 +45,13 @@ def parse_model_json(content: str) -> dict:
         if lines[0].strip().lower() in {"```", "```json"} and lines[-1].strip() == "```":
             text = "\n".join(lines[1:-1]).strip()
     try:
-        value = json.loads(text)
+        value = decode_model_json(text)
     except json.JSONDecodeError as exc:
         if not exc.msg.startswith("Invalid control character"):
             raise
         # Models sometimes emit literal line breaks inside body. Preserve them,
         # while still requiring valid quoting, structure and the response schema.
-        value = json.loads(text, strict=False)
+        value = decode_model_json(text, strict=False)
         logger.info("GigaChat JSON normalized: reason=unescaped_control_character")
     if not isinstance(value, dict):
         raise ValueError("Модель должна вернуть JSON-объект")
@@ -244,7 +261,7 @@ class GigaChatClient:
                                detail, finish_reason, len(content) if isinstance(content, str) else 0)
                 if attempt:
                     raise RuntimeError("GigaChat не вернул ответ нужной структуры: " + detail) from exc
-                truncated = finish_reason in {"length", "max_tokens"}
+                regenerate = finish_reason in {"length", "max_tokens"} or isinstance(exc, json.JSONDecodeError)
                 retry = (
                     "Ошибка проверки: " + detail + ". "
                     "Верни только один завершённый JSON-объект по response_schema, без Markdown. "
@@ -252,9 +269,9 @@ class GigaChatClient:
                     "Сохрани все обязательные поля и типы из response_schema. "
                     "Если переданы header_schema и header_values, соблюдай их."
                 )
-                if truncated:
-                    retry = "Сформируй ответ заново. Сделай JSON компактным, убери повторы. " + retry
-                if not truncated and isinstance(content, str) and content:
+                if regenerate:
+                    retry = "Сформируй ответ заново. Сделай JSON компактным и закончи на закрывающей фигурной скобке. " + retry
+                if not regenerate and isinstance(content, str) and content:
                     messages.append({"role": "assistant", "content": content})
                     messages.append({"role": "user", "content": retry})
                 else:

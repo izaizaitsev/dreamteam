@@ -6,11 +6,37 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from app.integrations.gigachat import GigaChatClient
+from app.integrations.gigachat import GigaChatClient, parse_model_json
 from app.schemas.ai import Draft
 
 
 class GigaChatLoggingTest(unittest.TestCase):
+    def test_recovers_only_decorative_json_suffix(self):
+        for text in ('{"text":"Ответ"}}', '{"text":"Ответ"};\n```'):
+            with self.subTest(text=text):
+                self.assertEqual(parse_model_json(text), {"text": "Ответ"})
+        self.assertEqual(parse_model_json('{"text":"Первая строка\nВторая строка"}}'),
+                         {"text": "Первая строка\nВторая строка"})
+        for text in ('{"text":"Ответ"} {"text":"Другой ответ"}', '{"text":"Ответ"} пояснение', '{"text":"обрыв'):
+            with self.subTest(text=text), self.assertRaises(json.JSONDecodeError):
+                parse_model_json(text)
+
+    def test_invalid_json_retry_does_not_repeat_bad_output(self):
+        draft = json.dumps({"header": {}, "body": "Ответ", "closing": None})
+        payload = {"header_schema": {"properties": {}}, "header_values": {}}
+        sent = []
+
+        async def complete(messages, *, max_tokens=None):
+            sent.append([*messages])
+            content = draft + " {}" if len(sent) == 1 else draft
+            return {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+
+        with patch.object(GigaChatClient, "complete", side_effect=complete):
+            parsed, _ = asyncio.run(GigaChatClient().structured(Draft, "system", payload))
+
+        self.assertEqual(parsed.body, "Ответ")
+        self.assertEqual([message["role"] for message in sent[1]], ["system", "user"])
+
     def test_example_documents_allow_the_application_to_assemble_full_text(self):
         draft = {"header": {}, "body": "Текст проекта", "closing": None, "full_text": ""}
         reply = {"choices": [{"message": {"content": json.dumps(draft)}}]}

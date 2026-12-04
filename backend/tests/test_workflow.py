@@ -101,6 +101,32 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(saved["draft"]["edited_text"], "Ответ")
         self.assertEqual(saved["draft"]["ai_payload"]["generation_instruction"], instruction)
 
+    def test_draft_review_survives_missing_references_and_extra_closing_brace(self):
+        response = self.client.post("/api/appeals", json={"text": "Прошу сообщить о результатах осмотра."})
+        appeal_id = response.json()["id"]
+
+        async def complete(messages, *, max_tokens=None):
+            payload = json.loads(messages[1]["content"])
+            if "header_schema" in payload:
+                draft = {"header": dict.fromkeys(payload["header_schema"]["required"]),
+                         "body": "Обращение получено.", "closing": None}
+                content = json.dumps(draft, ensure_ascii=False)
+            else:
+                content = rating().model_dump_json(exclude={"references"}) + "}"
+            return {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+
+        with patch.object(ai.gigachat, "complete", side_effect=complete) as model:
+            response = self.client.post(f"/api/appeals/{appeal_id}/generate-draft")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(model.await_count, 2)
+        result = response.json()
+        self.assertEqual(result["quality_review"]["status"], "PASSED")
+        self.assertEqual(result["quality_review"]["total"], 12)
+        self.assertEqual(result["garant_references"], [])
+        saved = self.client.get(f"/api/appeals/{appeal_id}/draft").json()
+        self.assertEqual(saved["edited_text"], "Обращение получено.")
+        self.assertEqual(saved["ai_payload"]["quality_review"]["status"], "PASSED")
+
     def test_two_review_iterations_end_in_manual_review_if_issues_remain(self):
         appeal_id = self.client.post("/api/appeals", json={"text": "Запрос о состоянии трубы"}).json()["id"]
         reviewed = []
